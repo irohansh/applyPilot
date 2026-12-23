@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ApplyPilot</title>
+  <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}">
+</head>
+<body>
+<header class="top">
+  <h1>ApplyPilot</h1>
+  <span class="muted" id="counts"></span>
+</header>
+
+<main>
+  <!-- ===== New run ===== -->
+  <section class="card" id="run-card">
+    <h2>New application</h2>
+    <form id="run-form" class="run-form" autocomplete="off">
+      <input id="run-url" type="url" placeholder="Paste a job link…" required>
+      <select id="run-resume" required>
+        {% if resumes %}
+          {% for r in resumes %}<option value="{{ r.name }}">{{ r.name }}</option>{% endfor %}
+        {% else %}
+          <option value="">No resumes found. Add PDFs to resumes/</option>
+        {% endif %}
+      </select>
+      <button type="submit" class="primary">Start</button>
+    </form>
+    <div id="run-check" class="notice" hidden></div>
+
+    <div id="run-progress" class="run-progress">
+      <div class="run-head">
+        <span class="phase" id="run-phase" data-phase="idle">idle</span>
+        <span id="run-summary" class="muted"></span>
+      </div>
+      <div id="run-pause" class="notice warn" hidden></div>
+      <ol id="run-events" class="events"></ol>
+    </div>
+  </section>
+
+  <!-- ===== Applications ===== -->
+  <section class="card">
+    <div class="table-head">
+      <h2>Applications</h2>
+      <div class="filters">
+        <input id="search" type="search" placeholder="Search company, role, job ID…">
+        <div class="chips" id="status-chips" role="group" aria-label="Filter by status">
+          <button type="button" class="chip active" data-status="">All</button>
+          {% for s in statuses %}<button type="button" class="chip" data-status="{{ s }}">{{ s }}</button>{% endfor %}
+        </div>
+        <button type="button" id="add-btn">+ Add manually</button>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table id="apps">
+        <thead>
+          <tr>
+            <th>Company</th><th>Role</th><th>Job ID</th><th>Status</th>
+            <th>Applied</th><th>Resume</th><th>Notion</th><th></th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+      <p id="empty" class="muted empty" hidden>No applications yet.</p>
+    </div>
+  </section>
+</main>
+
+<!-- ===== Add / edit dialog ===== -->
+<dialog id="edit-dialog">
+  <form id="edit-form" method="dialog">
+    <h3 id="edit-title">Add application</h3>
+    <input type="hidden" name="id">
+    <label>Company <input name="company" maxlength="300"></label>
+    <label>Role <input name="role" maxlength="300"></label>
+    <label>Job ID <input name="job_id" maxlength="200"></label>
+    <label>Link <input name="url" type="url" maxlength="2000"></label>
+    <label>Resume
+      <select name="resume">
+        <option value="">(none)</option>
+        {% for r in resumes %}<option value="{{ r.name }}">{{ r.name }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Status
+      <select name="status">
+        {% for s in statuses %}<option>{{ s }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Applied on <input name="applied_on" type="date"></label>
+    <label>Notes <textarea name="notes" rows="3" maxlength="10000"></textarea></label>
+    <div id="edit-dups" class="notice warn" hidden></div>
+    <div class="dialog-actions">
+      <button type="button" id="edit-cancel">Cancel</button>
+      <button type="submit" class="primary" id="edit-save">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<script>window.STATUSES = {{ statuses | list | tojson }};</script>
+<script src="{{ url_for('static', path='app.js') }}"></script>
+</body>
+</html>

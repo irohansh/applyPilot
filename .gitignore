@@ -1,0 +1,16 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Personal data (resumes, answers, database, browser profile with cookies)
+resumes/*
+!resumes/.gitkeep
+profile.json
+data/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
