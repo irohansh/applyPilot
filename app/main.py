@@ -1,32 +1,54 @@
-"""FastAPI app: dashboard + JSON API. Run with `python -m app`."""
+"""FastAPI app: tracker dashboard + JSON API. Run with `python -m app`."""
 
 from __future__ import annotations
 
+import csv
+import io
+import itertools
+import os
+import re
+import tempfile
 from datetime import date
 from pathlib import Path
-from typing import Literal
+from typing import Iterator, Literal
 from urllib.parse import urlsplit
+from uuid import UUID
 
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field, field_validator
 
 from .config import Settings, load_settings
-from .db import STATUSES, Database
+from .db import STATUSES, Database, DatabaseError
 from .jobs import clean_http_url, parse_job_url
 from .run_state import RunState
 
 HERE = Path(__file__).resolve().parent
 RESUME_SUFFIXES = {".pdf", ".docx"}
+RESUME_MAGIC = {".pdf": b"%PDF-", ".docx": b"PK\x03\x04"}   # .docx is a zip
+RESUME_MAX_BYTES = 10 * 1024 * 1024
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+CSV_COLUMNS = ("company", "role", "status", "applied_on", "follow_up_on", "job_id", "url",
+               "resume", "notes", "created_at", "updated_at", "id")
 
 Status = Literal["Draft", "Applied", "OA", "Interview", "Offer", "Rejected"]
+FollowUp = Literal["", "overdue", "week", "none"]
 assert set(Status.__args__) == set(STATUSES)
 
 
-class ApplicationIn(BaseModel):
+class _UrlMixin(BaseModel):
+    @field_validator("url", check_fields=False)
+    @classmethod
+    def _http_only(cls, v):
+        return v if v is None else clean_http_url(v)
+
+
+class ApplicationIn(_UrlMixin):
+    # Set by the browser (crypto.randomUUID) when the form opens, so Retry
+    # after a save that actually went through can't create a second row.
+    id: UUID | None = None
     company: str = Field("", max_length=300)
     role: str = Field("", max_length=300)
     job_id: str = Field("", max_length=200)
@@ -34,16 +56,12 @@ class ApplicationIn(BaseModel):
     resume: str = Field("", max_length=300)
     status: Status = "Draft"
     applied_on: date | None = None
+    follow_up_on: date | None = None
     notes: str = Field("", max_length=10_000)
     force: bool = False  # create even if it looks like a duplicate
 
-    @field_validator("url")
-    @classmethod
-    def _http_only(cls, v):
-        return v if v is None else clean_http_url(v)
 
-
-class ApplicationPatch(BaseModel):
+class ApplicationPatch(_UrlMixin):
     company: str | None = Field(None, max_length=300)
     role: str | None = Field(None, max_length=300)
     job_id: str | None = Field(None, max_length=200)
@@ -51,27 +69,25 @@ class ApplicationPatch(BaseModel):
     resume: str | None = Field(None, max_length=300)
     status: Status | None = None
     applied_on: date | None = None
+    follow_up_on: date | None = None
     notes: str | None = Field(None, max_length=10_000)
 
-    @field_validator("url")
-    @classmethod
-    def _http_only(cls, v):
-        return v if v is None else clean_http_url(v)
 
-
-class RunCheckIn(BaseModel):
+class RunCheckIn(_UrlMixin):
     url: str = Field(..., min_length=1, max_length=2000)
     resume: str = Field(..., min_length=1, max_length=300)
 
-    @field_validator("url")
-    @classmethod
-    def _http_only(cls, v):
-        return v if v is None else clean_http_url(v)
+
+def _csv_cell(v) -> str:
+    """Neutralise spreadsheet formulas (CSV injection) in exported text."""
+    s = "" if v is None else str(v)
+    return "'" + s if s[:1] in ("=", "+", "-", "@", "\t", "\r") else s
 
 
-def create_app(settings: Settings | None = None, *, extra_hosts: set[str] = frozenset()) -> FastAPI:
+def create_app(settings: Settings | None = None, *, db: Database | None = None,
+               extra_hosts: set[str] = frozenset()) -> FastAPI:
     settings = settings or load_settings()
-    db = Database(settings.db_path)
+    db = db or Database(settings.supabase_url, settings.supabase_key)
     run = RunState()
     allowed_hosts = LOCAL_HOSTS | set(extra_hosts)
 
@@ -95,6 +111,11 @@ def create_app(settings: Settings | None = None, *, extra_hosts: set[str] = froz
                 return PlainTextResponse("Forbidden origin", status_code=403)
         return await call_next(request)
 
+    @app.exception_handler(DatabaseError)
+    async def database_error(request: Request, exc: DatabaseError):
+        return JSONResponse(status_code=exc.http_status,
+                            content={"detail": exc.message, "kind": exc.kind})
+
     def list_resumes() -> list[dict]:
         d = settings.resumes_dir
         if not d.is_dir():
@@ -105,7 +126,26 @@ def create_app(settings: Settings | None = None, *, extra_hosts: set[str] = froz
             if p.is_file() and p.suffix.lower() in RESUME_SUFFIXES
         ]
 
-    # ---- pages ------------------------------------------------------------
+    def safe_resume_name(raw: str) -> str:
+        """Basename only, conservative characters, allowed extension."""
+        name = Path(raw.replace("\\", "/")).name
+        stem, suffix = os.path.splitext(name)
+        suffix = suffix.lower()
+        if suffix not in RESUME_SUFFIXES:
+            raise HTTPException(400, "Resume must be a .pdf or .docx file")
+        stem = re.sub(r"[^A-Za-z0-9 ._()-]+", "_", stem).strip(" ._")[:100]
+        if not stem:
+            raise HTTPException(400, "Resume file name is empty")
+        return stem + suffix
+
+    def search_filters(q, status, follow_up, applied_from, applied_to, resume) -> dict:
+        bad = [s for s in status if s not in STATUSES]
+        if bad:
+            raise HTTPException(400, f"status must be one of {STATUSES}")
+        return dict(q=q, statuses=status, follow_up=follow_up, applied_from=applied_from,
+                    applied_to=applied_to, resume=resume)
+
+    # ---- pages ----------------------------------------------------------------
 
     @app.get("/")
     def dashboard(request: Request):
@@ -113,67 +153,125 @@ def create_app(settings: Settings | None = None, *, extra_hosts: set[str] = froz
             request, "index.html", {"statuses": STATUSES, "resumes": list_resumes()}
         )
 
-    # ---- applications -----------------------------------------------------
+    # ---- health -----------------------------------------------------------------
+
+    @app.get("/api/health")
+    def health():
+        return db.health()
+
+    # ---- applications -------------------------------------------------------------
 
     @app.get("/api/applications")
-    def list_applications(q: str = "", status: str = ""):
-        if status and status not in STATUSES:
-            raise HTTPException(400, f"status must be one of {STATUSES}")
-        return db.list(q=q, status=status)
+    def list_applications(q: str = "", status: list[str] = Query([]), follow_up: FollowUp = "",
+                          applied_from: date | None = None, applied_to: date | None = None,
+                          resume: str = ""):
+        return db.list(**search_filters(q, status, follow_up, applied_from, applied_to, resume))
 
     @app.post("/api/applications", status_code=201)
     def create_application(body: ApplicationIn):
-        data = body.model_dump(exclude={"force"})
+        data = body.model_dump(exclude={"force", "id"})
+        app_id = str(body.id) if body.id else None
         info = parse_job_url(data["url"])
         data["company"] = data["company"] or info.company
         data["job_id"] = data["job_id"] or info.job_id
         if not body.force:
             dups = db.find_duplicates(url=data["url"], company=data["company"],
-                                      job_id=data["job_id"], role=data["role"])
+                                      job_id=data["job_id"], role=data["role"], exclude_id=app_id)
             if dups:
                 return JSONResponse(status_code=409, content={
                     "detail": "Possible duplicate application", "duplicates": dups})
-        return db.create(data)
+        return db.create(data, app_id=app_id)
 
     @app.get("/api/applications/{app_id}")
-    def get_application(app_id: int):
-        row = db.get(app_id)
+    def get_application(app_id: UUID):
+        row = db.get(str(app_id))
         if row is None:
             raise HTTPException(404, "Not found")
         return row
 
     @app.patch("/api/applications/{app_id}")
-    def update_application(app_id: int, body: ApplicationPatch):
-        row = db.update(app_id, body.model_dump(exclude_unset=True))
+    def update_application(app_id: UUID, body: ApplicationPatch):
+        row = db.update(str(app_id), body.model_dump(exclude_unset=True))
         if row is None:
             raise HTTPException(404, "Not found")
         return row
 
     @app.delete("/api/applications/{app_id}", status_code=204)
-    def delete_application(app_id: int):
-        if not db.delete(app_id):
+    def delete_application(app_id: UUID):
+        if not db.delete(str(app_id)):
             raise HTTPException(404, "Not found")
 
     @app.get("/api/duplicates")
     def duplicates(url: str = "", company: str = "", job_id: str = "", role: str = "",
-                   exclude_id: int | None = None):
+                   exclude_id: UUID | None = None):
         return db.find_duplicates(url=url, company=company, job_id=job_id, role=role,
-                                  exclude_id=exclude_id)
+                                  exclude_id=str(exclude_id) if exclude_id else None)
 
-    # ---- resumes & run ----------------------------------------------------
+    @app.get("/api/export.csv")
+    def export_csv(q: str = "", status: list[str] = Query([]), follow_up: FollowUp = "",
+                   applied_from: date | None = None, applied_to: date | None = None,
+                   resume: str = ""):
+        filters = search_filters(q, status, follow_up, applied_from, applied_to, resume)
+        rows = db.iter_search(**filters)
+        first = next(rows, None)  # fail before streaming starts if Supabase is down
+
+        def generate() -> Iterator[str]:
+            buf = io.StringIO()
+            w = csv.writer(buf)
+            w.writerow(CSV_COLUMNS)
+            yield "﻿" + buf.getvalue()  # BOM so Excel reads UTF-8
+            if first is None:
+                return
+            for row in itertools.chain([first], rows):
+                buf.seek(0)
+                buf.truncate()
+                w.writerow([_csv_cell(row.get(c)) for c in CSV_COLUMNS])
+                yield buf.getvalue()
+
+        name = f"applications-{date.today().isoformat()}.csv"
+        return StreamingResponse(generate(), media_type="text/csv; charset=utf-8",
+                                 headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+    # ---- resumes & run ----------------------------------------------------------------
 
     @app.get("/api/resumes")
     def resumes():
         return list_resumes()
 
+    @app.post("/api/resumes", status_code=201)
+    async def upload_resume(file: UploadFile = File(...), replace: bool = Form(False)):
+        """Save an uploaded resume into resumes/ (the only thing this app writes
+        there). Checks type by content, caps size, never overwrites silently."""
+        name = safe_resume_name(file.filename or "")
+        data = await file.read(RESUME_MAX_BYTES + 1)
+        if len(data) > RESUME_MAX_BYTES:
+            raise HTTPException(413, "Resume is larger than 10 MB")
+        if not data.startswith(RESUME_MAGIC[Path(name).suffix]):
+            raise HTTPException(400, f"That file isn't a valid {Path(name).suffix} document")
+        d = settings.resumes_dir
+        d.mkdir(parents=True, exist_ok=True)
+        target = d / name
+        if target.exists() and not replace:
+            raise HTTPException(409, f"{name} already exists")
+        fd, tmp = tempfile.mkstemp(dir=d, prefix=".upload-")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            os.replace(tmp, target)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+        return {"name": name, "resumes": list_resumes()}
+
     @app.post("/api/run/check")
     def run_check(body: RunCheckIn):
-        """Pre-flight for a run: parse the link, check the resume, warn on duplicates."""
+        """Pre-flight for a run: Supabase must be reachable (so the result can
+        be saved), the resume must exist, and duplicates are flagged."""
         if body.resume not in {r["name"] for r in list_resumes()}:
-            raise HTTPException(400, "Unknown resume; put the file in resumes/")
-        url = body.url
-        info = parse_job_url(url)
-        dups = db.find_duplicates(url=url, company=info.company, job_id=info.job_id)
+            raise HTTPException(400, "Unknown resume; upload it first")
+        db.health()
+        info = parse_job_url(body.url)
+        dups = db.find_duplicates(url=body.url, company=info.company, job_id=info.job_id)
         return {"job": info.to_dict(), "duplicates": dups}
 
     @app.get("/api/run")

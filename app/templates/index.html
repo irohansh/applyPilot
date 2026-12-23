@@ -9,7 +9,16 @@
 <body>
 <header class="top">
   <h1>ApplyPilot</h1>
-  <span class="muted" id="counts"></span>
+  <span id="db-status" class="db-status" data-state="checking" role="status">
+    <span class="dot" aria-hidden="true"></span><span class="label">Checking Supabase…</span>
+  </span>
+  <span class="spacer"></span>
+  <div class="seg" role="group" aria-label="View">
+    <button type="button" data-view="table" class="active">Table</button>
+    <button type="button" data-view="board">Board</button>
+  </div>
+  <button type="button" id="export-btn">Export CSV</button>
+  <button type="button" id="add-btn" class="primary">+ Add</button>
 </header>
 
 <main>
@@ -22,9 +31,11 @@
         {% if resumes %}
           {% for r in resumes %}<option value="{{ r.name }}">{{ r.name }}</option>{% endfor %}
         {% else %}
-          <option value="">No resumes found. Add PDFs to resumes/</option>
+          <option value="">No resumes yet. Upload one</option>
         {% endif %}
       </select>
+      <button type="button" id="resume-upload-btn" title="Upload a .pdf or .docx resume">Upload resume</button>
+      <input type="file" id="resume-file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden>
       <button type="submit" class="primary">Start</button>
     </form>
     <div id="run-check" class="notice" hidden></div>
@@ -39,42 +50,100 @@
     </div>
   </section>
 
-  <!-- ===== Applications ===== -->
+  <!-- ===== Tracker ===== -->
   <section class="card">
     <div class="table-head">
-      <h2>Applications</h2>
-      <div class="filters">
-        <input id="search" type="search" placeholder="Search company, role, job ID…">
-        <div class="chips" id="status-chips" role="group" aria-label="Filter by status">
-          <button type="button" class="chip active" data-status="">All</button>
-          {% for s in statuses %}<button type="button" class="chip" data-status="{{ s }}">{{ s }}</button>{% endfor %}
-        </div>
-        <button type="button" id="add-btn">+ Add manually</button>
-      </div>
+      <h2>Applications <span id="counts" class="muted"></span></h2>
     </div>
-    <div class="table-wrap">
+
+    <div class="filters" id="filters">
+      <input id="search" type="search" placeholder="Search company, role, notes…" aria-label="Search">
+      <div class="chips" id="status-chips" role="group" aria-label="Filter by status">
+        {% for s in statuses %}<button type="button" class="chip" data-status="{{ s }}" aria-pressed="false">{{ s }}</button>{% endfor %}
+      </div>
+      <label class="inline">Follow-up
+        <select id="f-follow">
+          <option value="">Any</option>
+          <option value="overdue">Overdue</option>
+          <option value="week">Due in 7 days</option>
+          <option value="none">Not set</option>
+        </select>
+      </label>
+      <label class="inline">Applied
+        <input id="f-from" type="date" aria-label="Applied from"> –
+        <input id="f-to" type="date" aria-label="Applied to">
+      </label>
+      <label class="inline">Resume
+        <select id="f-resume">
+          <option value="">Any</option>
+          {% for r in resumes %}<option value="{{ r.name }}">{{ r.name }}</option>{% endfor %}
+        </select>
+      </label>
+      <button type="button" id="clear-filters" class="link">Clear filters</button>
+    </div>
+
+    <div id="load-error" class="notice err" hidden>
+      <span class="msg"></span>
+      <button type="button" id="load-retry">Retry</button>
+    </div>
+
+    <div id="table-view" class="table-wrap">
       <table id="apps">
         <thead>
           <tr>
-            <th>Company</th><th>Role</th><th>Job ID</th><th>Status</th>
-            <th>Applied</th><th>Resume</th><th>Notion</th><th></th>
+            <th><button type="button" class="sort" data-sort="company">Company</button></th>
+            <th><button type="button" class="sort" data-sort="role">Role</button></th>
+            <th><button type="button" class="sort" data-sort="status">Status</button></th>
+            <th><button type="button" class="sort" data-sort="applied_on">Applied</button></th>
+            <th><button type="button" class="sort" data-sort="follow_up_on">Follow-up</button></th>
+            <th>Notes</th>
+            <th>Resume</th>
+            <th></th>
           </tr>
         </thead>
         <tbody></tbody>
       </table>
-      <p id="empty" class="muted empty" hidden>No applications yet.</p>
     </div>
+
+    <div id="board-view" class="board" hidden>
+      {% for s in statuses %}
+      <div class="column" data-status="{{ s }}">
+        <div class="column-head"><span>{{ s }}</span><span class="count muted"></span></div>
+        <div class="cards"></div>
+      </div>
+      {% endfor %}
+    </div>
+
+    <p id="empty" class="muted empty" hidden></p>
   </section>
 </main>
 
+<div id="toasts" class="toasts" aria-live="polite"></div>
+
 <!-- ===== Add / edit dialog ===== -->
 <dialog id="edit-dialog">
-  <form id="edit-form" method="dialog">
+  <form id="edit-form" novalidate>
     <h3 id="edit-title">Add application</h3>
-    <input type="hidden" name="id">
-    <label>Company <input name="company" maxlength="300"></label>
-    <label>Role <input name="role" maxlength="300"></label>
-    <label>Job ID <input name="job_id" maxlength="200"></label>
+    <div class="grid2">
+      <label>Company <input name="company" maxlength="300"></label>
+      <label>Role <input name="role" maxlength="300"></label>
+      <label>Status
+        <select name="status">
+          {% for s in statuses %}<option>{{ s }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>Job ID <input name="job_id" maxlength="200"></label>
+      <label>Applied on <input name="applied_on" type="date"></label>
+      <label>Follow-up on
+        <span class="follow-row">
+          <input name="follow_up_on" type="date">
+          <button type="button" data-follow="3">+3d</button>
+          <button type="button" data-follow="7">+1w</button>
+          <button type="button" data-follow="clear">Clear</button>
+        </span>
+      </label>
+    </div>
+    <p class="hint muted">Left empty, follow-up is set 7 days after the applied date when the status becomes Applied.</p>
     <label>Link <input name="url" type="url" maxlength="2000"></label>
     <label>Resume
       <select name="resume">
@@ -82,15 +151,15 @@
         {% for r in resumes %}<option value="{{ r.name }}">{{ r.name }}</option>{% endfor %}
       </select>
     </label>
-    <label>Status
-      <select name="status">
-        {% for s in statuses %}<option>{{ s }}</option>{% endfor %}
-      </select>
-    </label>
-    <label>Applied on <input name="applied_on" type="date"></label>
-    <label>Notes <textarea name="notes" rows="3" maxlength="10000"></textarea></label>
+    <label>Notes <textarea name="notes" rows="6" maxlength="10000"></textarea></label>
     <div id="edit-dups" class="notice warn" hidden></div>
+    <div id="edit-error" class="notice err" hidden>
+      <span class="msg"></span>
+      <button type="button" id="edit-retry">Retry</button>
+    </div>
     <div class="dialog-actions">
+      <button type="button" id="edit-delete" class="link danger" hidden>Delete</button>
+      <span class="spacer"></span>
       <button type="button" id="edit-cancel">Cancel</button>
       <button type="submit" class="primary" id="edit-save">Save</button>
     </div>

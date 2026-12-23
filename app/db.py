@@ -1,175 +1,286 @@
-"""SQLite storage. SQLite is the source of truth; Notion is a mirror
-(stage 2), so every local change marks the row `notion_dirty = 1` and a
-failed sync never loses data."""
+"""All database access. Supabase (Postgres) is the only store; nothing about
+applications is written to local disk.
+
+Errors are raised as DatabaseError subclasses with a message the dashboard
+can show as-is. They never contain the secret key.
+"""
 
 from __future__ import annotations
 
-import sqlite3
-from contextlib import contextmanager
-from datetime import date, datetime, timezone
-from pathlib import Path
-from typing import Any, Iterator
+import logging
+import socket
+import uuid
+from datetime import date, timedelta
+from typing import Any, Callable, Iterator, TypeVar
+
+import httpx
+from postgrest.exceptions import APIError
+from supabase import Client, ClientOptions, create_client
 
 from .jobs import url_key
 
 STATUSES = ("Draft", "Applied", "OA", "Interview", "Offer", "Rejected")
+FOLLOW_UP_FILTERS = ("", "overdue", "week", "none")
+FOLLOW_UP_DAYS = 7
+EDITABLE = ("company", "role", "job_id", "url", "resume", "status",
+            "applied_on", "follow_up_on", "notes")
+PAGE = 1000  # Supabase's default max rows per request
 
-# Append-only list of migrations; index + 1 == PRAGMA user_version after it runs.
-_MIGRATIONS: list[str] = [
-    f"""
-    CREATE TABLE applications (
-        id               INTEGER PRIMARY KEY,
-        company          TEXT NOT NULL DEFAULT '',
-        role             TEXT NOT NULL DEFAULT '',
-        job_id           TEXT NOT NULL DEFAULT '',
-        url              TEXT NOT NULL DEFAULT '',
-        url_key          TEXT NOT NULL DEFAULT '',
-        resume           TEXT NOT NULL DEFAULT '',
-        status           TEXT NOT NULL DEFAULT 'Draft'
-                         CHECK (status IN ({", ".join(repr(s) for s in STATUSES)})),
-        applied_on       TEXT,                       -- YYYY-MM-DD
-        notes            TEXT NOT NULL DEFAULT '',
-        created_at       TEXT NOT NULL,
-        updated_at       TEXT NOT NULL,
-        notion_page_id   TEXT,
-        notion_dirty     INTEGER NOT NULL DEFAULT 1,
-        notion_synced_at TEXT,
-        notion_error     TEXT
-    );
-    CREATE INDEX idx_app_url_key ON applications(url_key);
-    CREATE INDEX idx_app_company_job ON applications(lower(company), job_id);
-    CREATE INDEX idx_app_dirty ON applications(notion_dirty);
-    """,
-]
+TABLE = "applications"
+T = TypeVar("T")
 
-EDITABLE = ("company", "role", "job_id", "url", "resume", "status", "applied_on", "notes")
+# Request logs from these libraries are not needed; keep them quiet so
+# nothing about requests ends up in the terminal by default.
+for _name in ("httpx", "httpcore", "hpack", "postgrest", "supabase"):
+    logging.getLogger(_name).setLevel(logging.WARNING)
 
 
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+# ---- errors ---------------------------------------------------------------
+
+def _resolves(host: str) -> bool:
+    try:
+        socket.getaddrinfo(host, 443)
+        return True
+    except OSError:
+        return False
 
 
-def _like_escape(s: str) -> str:
-    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+class DatabaseError(Exception):
+    kind = "error"
+    http_status = 502
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
+
+
+class NotConfigured(DatabaseError):
+    kind = "config"
+    http_status = 503
+
+
+class Unavailable(DatabaseError):
+    kind = "unavailable"
+    http_status = 503
+
+
+class AuthFailed(DatabaseError):
+    kind = "auth"
+
+
+class NotMigrated(DatabaseError):
+    kind = "schema"
+
+
+class Rejected(DatabaseError):
+    kind = "rejected"
+    http_status = 422
+
+
+UNREACHABLE_MSG = ("Can't reach Supabase. It may be down, your connection may be offline, "
+                   "or the project may be paused (Supabase dashboard → Resume project).")
+UNKNOWN_HOST_MSG = ("The Supabase project address in SUPABASE_URL doesn't exist ({host}). "
+                    "Copy the Project URL from the Supabase dashboard (Connect, or "
+                    "Project Settings → Data API) into .env and restart the app.")
+SCHEMA_MSG = ("The applications table or its functions are missing. "
+              "Run migrations/001_applications.sql in the Supabase SQL Editor.")
+
+
+def _raise_for_status(resp: httpx.Response) -> None:
+    """httpx response hook: turn any non-2xx answer into a DatabaseError.
+
+    Runs before supabase-py parses the response, so the HTTP status (which
+    postgrest's APIError drops) is still available."""
+    if resp.is_success:
+        return
+    resp.read()
+    try:
+        body = resp.json()
+        body = body if isinstance(body, dict) else {}
+    except ValueError:
+        body = {}
+    status = resp.status_code
+    code = str(body.get("code") or "")
+    message = str(body.get("message") or body.get("msg") or body.get("error") or "")
+
+    if status == 401 or "api key" in message.lower() or code in ("PGRST301", "PGRST302"):
+        raise AuthFailed("Supabase rejected the key. Check SUPABASE_SECRET_KEY in .env "
+                         "(it must be the secret key, sb_secret_…).")
+    if status == 403 or code == "42501":
+        raise AuthFailed("Supabase denied access. SUPABASE_SECRET_KEY must be the secret key, "
+                         "not the publishable one.")
+    if code in ("PGRST202", "PGRST205", "42P01", "42883"):
+        raise NotMigrated(SCHEMA_MSG)
+    if status >= 500 or status in (408, 429) or not body:
+        raise Unavailable(UNREACHABLE_MSG + f" (HTTP {status})")
+    raise Rejected(f"Supabase rejected the change: {message or 'HTTP ' + str(status)}")
+
+
+def _today() -> date:
+    return date.today()
+
+
+def _iso(v: Any) -> str | None:
+    if v is None or v == "":
+        return None
+    if isinstance(v, date):
+        return v.isoformat()
+    return date.fromisoformat(str(v)).isoformat()
 
 
 class Database:
-    def __init__(self, path: Path):
-        self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.migrate()
+    """IDs are UUID strings generated by the app."""
 
-    @contextmanager
-    def connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(self.path, timeout=10)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON")
+    def __init__(self, url: str, key: str, *, transport: httpx.BaseTransport | None = None,
+                 timeout: float = 10.0):
+        self._url = url
+        self._key = key
+        self._transport = transport
+        self._timeout = timeout
+        self._client: Client | None = None
+
+    # ---- plumbing -----------------------------------------------------------
+
+    @property
+    def client(self) -> Client:
+        if not self._url or not self._key:
+            raise NotConfigured("Supabase is not configured: set SUPABASE_URL and "
+                                "SUPABASE_SECRET_KEY in .env, then restart.")
+        if self._client is None:
+            http = httpx.Client(
+                transport=self._transport,
+                timeout=httpx.Timeout(self._timeout, connect=5.0),
+                event_hooks={"response": [_raise_for_status]},
+            )
+            self._client = create_client(self._url, self._key, options=ClientOptions(
+                httpx_client=http,
+                postgrest_client_retry=False,   # the dashboard's Retry button handles this
+                auto_refresh_token=False,
+                persist_session=False,
+            ))
+        return self._client
+
+    def _call(self, fn: Callable[[], T]) -> T:
         try:
-            with conn:  # commit on success, rollback on error
-                yield conn
-        finally:
-            conn.close()
+            return fn()
+        except DatabaseError:
+            raise
+        except httpx.ConnectError:
+            raise Unavailable(self._connect_failure_message()) from None
+        except (httpx.TimeoutException, httpx.TransportError):
+            raise Unavailable(UNREACHABLE_MSG) from None
+        except APIError as e:  # should be pre-empted by _raise_for_status
+            raise DatabaseError(f"Supabase error: {e.message or e.code}") from None
 
-    def migrate(self) -> None:
-        with self.connect() as conn:
-            conn.execute("PRAGMA journal_mode = WAL")
-            version = conn.execute("PRAGMA user_version").fetchone()[0]
-            for i, sql in enumerate(_MIGRATIONS[version:], start=version + 1):
-                conn.executescript(sql)
-                conn.execute(f"PRAGMA user_version = {i}")
+    def _connect_failure_message(self) -> str:
+        """Tell a mistyped/deleted project URL apart from being offline: the
+        project host doesn't resolve but supabase.co does."""
+        host = httpx.URL(self._url).host
+        if not _resolves(host) and _resolves("supabase.co"):
+            return UNKNOWN_HOST_MSG.format(host=host)
+        return UNREACHABLE_MSG
 
-    # ---- CRUD -------------------------------------------------------------
+    def _table(self):
+        return self.client.table(TABLE)
 
-    def create(self, data: dict[str, Any]) -> dict:
+    # ---- health ---------------------------------------------------------------
+
+    def health(self) -> dict:
+        """Cheap round trip that also proves the table, search function and
+        permissions are in place. Raises a DatabaseError if anything is off."""
+        self._call(lambda: self.client.rpc("search_applications", {"p_limit": 1}).execute())
+        return {"ok": True}
+
+    # ---- CRUD -----------------------------------------------------------------
+
+    def create(self, data: dict[str, Any], *, app_id: str | None = None) -> dict:
+        """Insert, or, if a row with this ID already exists (a Retry after a
+        save that actually went through), overwrite it with these values."""
+        row = self._clean(data)
+        row.setdefault("status", "Draft")
+        if row["status"] == "Applied":
+            self._apply_applied_defaults(row, current=None)
+        row["url_key"] = url_key(row.get("url", ""))
+        row["id"] = str(uuid.UUID(app_id)) if app_id else str(uuid.uuid4())
+        res = self._call(lambda: self._table().upsert(row, on_conflict="id").execute())
+        return res.data[0]
+
+    def get(self, app_id: str) -> dict | None:
+        res = self._call(lambda: self._table().select("*").eq("id", str(uuid.UUID(app_id)))
+                         .limit(1).execute())
+        return res.data[0] if res.data else None
+
+    def update(self, app_id: str, data: dict[str, Any]) -> dict | None:
         fields = self._clean(data)
-        fields.setdefault("status", "Draft")
-        if fields["status"] == "Applied" and not fields.get("applied_on"):
-            fields["applied_on"] = date.today().isoformat()
-        fields["url_key"] = url_key(fields.get("url", ""))
-        fields["created_at"] = fields["updated_at"] = _now()
-        cols = ", ".join(fields)
-        marks = ", ".join(f":{k}" for k in fields)
-        with self.connect() as conn:
-            cur = conn.execute(f"INSERT INTO applications ({cols}) VALUES ({marks})", fields)
-            return self._get(conn, cur.lastrowid)
+        current = self.get(app_id)
+        if current is None:
+            return None
+        if not fields:
+            return current
+        if fields.get("status") == "Applied" and current["status"] != "Applied":
+            self._apply_applied_defaults(fields, current=current)
+        if "url" in fields:
+            fields["url_key"] = url_key(fields["url"])
+        res = self._call(lambda: self._table().update(fields).eq("id", current["id"]).execute())
+        return res.data[0] if res.data else None
 
-    def get(self, app_id: int) -> dict | None:
-        with self.connect() as conn:
-            return self._get(conn, app_id)
+    def delete(self, app_id: str) -> bool:
+        res = self._call(lambda: self._table().delete().eq("id", str(uuid.UUID(app_id))).execute())
+        return bool(res.data)
 
-    def update(self, app_id: int, data: dict[str, Any]) -> dict | None:
-        fields = self._clean(data)
-        with self.connect() as conn:
-            current = self._get(conn, app_id)
-            if current is None:
-                return None
-            if not fields:
-                return current
-            if fields.get("status") == "Applied" and not (fields.get("applied_on") or current["applied_on"]):
-                fields["applied_on"] = date.today().isoformat()
-            if "url" in fields:
-                fields["url_key"] = url_key(fields["url"])
-            fields["updated_at"] = _now()
-            fields["notion_dirty"] = 1
-            sets = ", ".join(f"{k} = :{k}" for k in fields)
-            conn.execute(f"UPDATE applications SET {sets} WHERE id = :id", {**fields, "id": app_id})
-            return self._get(conn, app_id)
+    # ---- search / duplicates ----------------------------------------------------
 
-    def delete(self, app_id: int) -> bool:
-        with self.connect() as conn:
-            return conn.execute("DELETE FROM applications WHERE id = ?", (app_id,)).rowcount > 0
+    def iter_search(self, *, q: str = "", statuses: list[str] | None = None, follow_up: str = "",
+                    applied_from: date | None = None, applied_to: date | None = None,
+                    resume: str = "", today: date | None = None) -> Iterator[dict]:
+        """All matching rows, fetched one page at a time."""
+        if follow_up not in FOLLOW_UP_FILTERS:
+            raise ValueError(f"follow_up must be one of {FOLLOW_UP_FILTERS}")
+        bad = [s for s in statuses or [] if s not in STATUSES]
+        if bad:
+            raise ValueError(f"invalid status: {bad[0]!r}")
+        params = {
+            "q": q, "statuses": list(statuses or []) or None, "follow_up": follow_up,
+            "applied_from": _iso(applied_from), "applied_to": _iso(applied_to),
+            "resume_name": resume, "p_today": (today or _today()).isoformat(),
+            "p_limit": PAGE,
+        }
+        offset = 0
+        while True:
+            page = self._call(lambda: self.client.rpc(
+                "search_applications", {**params, "p_offset": offset}).execute()).data
+            yield from page
+            if len(page) < PAGE:
+                return
+            offset += PAGE
 
-    def list(self, q: str = "", status: str = "") -> list[dict]:
-        sql = "SELECT * FROM applications WHERE 1=1"
-        args: list[Any] = []
-        if status:
-            sql += " AND status = ?"
-            args.append(status)
-        for term in q.split():
-            like = f"%{_like_escape(term)}%"
-            sql += (" AND (company LIKE ? ESCAPE '\\' OR role LIKE ? ESCAPE '\\'"
-                    " OR job_id LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\'"
-                    " OR notes LIKE ? ESCAPE '\\' OR resume LIKE ? ESCAPE '\\')")
-            args += [like] * 6
-        sql += " ORDER BY COALESCE(applied_on, substr(created_at, 1, 10)) DESC, id DESC"
-        with self.connect() as conn:
-            return [dict(r) for r in conn.execute(sql, args)]
+    def list(self, **filters) -> list[dict]:
+        return list(self.iter_search(**filters))
 
     def find_duplicates(self, *, url: str = "", company: str = "", job_id: str = "",
-                        role: str = "", exclude_id: int | None = None) -> list[dict]:
+                        role: str = "", exclude_id: str | None = None) -> list[dict]:
         """Possible earlier applications to the same job, each with a `match` reason."""
-        key = url_key(url)
-        company, job_id, role = company.strip(), job_id.strip(), role.strip()
-        found: dict[int, dict] = {}
+        res = self._call(lambda: self.client.rpc("find_duplicate_applications", {
+            "p_url_key": url_key(url),
+            "p_company": company.strip(),
+            "p_job_id": job_id.strip(),
+            "p_role": role.strip(),
+            "p_exclude": str(uuid.UUID(exclude_id)) if exclude_id else None,
+        }).execute())
+        return [{**r["application"], "match": r["match"]} for r in res.data]
 
-        def add(rows, reason):
-            for r in rows:
-                if r["id"] != exclude_id and r["id"] not in found:
-                    found[r["id"]] = {**dict(r), "match": reason}
-
-        with self.connect() as conn:
-            if key:
-                add(conn.execute("SELECT * FROM applications WHERE url_key = ?", (key,)), "same link")
-            if job_id:
-                if company:
-                    add(conn.execute(
-                        "SELECT * FROM applications WHERE job_id = ? AND lower(company) = lower(?)",
-                        (job_id, company)), "same company and job ID")
-                else:
-                    add(conn.execute("SELECT * FROM applications WHERE job_id = ?", (job_id,)),
-                        "same job ID")
-            if company and role:
-                add(conn.execute(
-                    "SELECT * FROM applications WHERE lower(company) = lower(?) AND lower(role) = lower(?)",
-                    (company, role)), "same company and role")
-        return list(found.values())
-
-    # ---- helpers ----------------------------------------------------------
+    # ---- helpers ------------------------------------------------------------------
 
     @staticmethod
-    def _get(conn: sqlite3.Connection, app_id: int) -> dict | None:
-        row = conn.execute("SELECT * FROM applications WHERE id = ?", (app_id,)).fetchone()
-        return dict(row) if row else None
+    def _apply_applied_defaults(fields: dict, current: dict | None) -> None:
+        """On becoming Applied: applied date defaults to today, and a follow-up
+        is set 7 days after the applied date unless one already exists."""
+        current = current or {}
+        applied = fields.get("applied_on") or current.get("applied_on") or _today().isoformat()
+        fields["applied_on"] = applied
+        has_follow_up = fields.get("follow_up_on") or ("follow_up_on" not in fields and current.get("follow_up_on"))
+        if not has_follow_up:
+            fields["follow_up_on"] = (date.fromisoformat(applied) + timedelta(days=FOLLOW_UP_DAYS)).isoformat()
 
     @staticmethod
     def _clean(data: dict[str, Any]) -> dict[str, Any]:
@@ -178,8 +289,8 @@ class Database:
             if k not in data:
                 continue
             v = data[k]
-            if k == "applied_on":
-                out[k] = v.isoformat() if isinstance(v, date) else (v or None)
+            if k in ("applied_on", "follow_up_on"):
+                out[k] = _iso(v)
             else:
                 out[k] = "" if v is None else str(v).strip()
         if "status" in out and out["status"] not in STATUSES:
