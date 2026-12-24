@@ -134,5 +134,8 @@ def parse_job_url(url: str) -> JobUrlInfo:
 
 
 def _company_from_host(host: str) -> str:
+    host = host.split(":")[0]
+    if not host or host == "localhost" or host.replace(".", "").isdigit() or ":" in host:
+        return ""   # IP address or localhost: no company in it
     labels = [l for l in host.split(".") if l not in {"careers", "jobs", "apply", "boards", "work"}]
     return labels[-2] if len(labels) >= 2 else (labels[0] if labels else "")

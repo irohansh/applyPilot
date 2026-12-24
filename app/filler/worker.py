@@ -30,6 +30,7 @@ from playwright.sync_api import sync_playwright
 from .. import profile as prof
 from ..config import Settings
 from ..db import DatabaseError
+from ..jobs import parse_job_url
 from ..resume_text import ResumeError, resume_text
 from ..run_state import RunState
 from . import browser as br
@@ -530,7 +531,9 @@ class BrowserWorker:
             if not cur.get("role"):
                 changes["role"] = role[:300]
             compact = lambda s: re.sub(r"[^a-z0-9]", "", (s or "").lower())
-            if company and (not cur.get("company") or compact(company).startswith(compact(cur["company"]))):
+            guessed = parse_job_url(job.url).company      # what the link alone suggested
+            if company and (not cur.get("company") or cur["company"] == guessed
+                            or compact(company).startswith(compact(cur["company"]))):
                 if cur.get("company") != company:
                     changes["company"] = company[:300]
             if changes:
