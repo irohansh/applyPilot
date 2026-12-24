@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import socket
 import uuid
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Callable, Iterator, TypeVar
 
 import httpx
@@ -268,6 +268,95 @@ class Database:
             "p_exclude": str(uuid.UUID(exclude_id)) if exclude_id else None,
         }).execute())
         return [{**r["application"], "match": r["match"]} for r in res.data]
+
+    # ---- outreach: templates ------------------------------------------------------
+
+    def outreach_health(self) -> dict:
+        """Proves migration 002 (templates + outreach tables) has been run."""
+        self._call(lambda: self.client.table("outreach").select("id").limit(1).execute())
+        self._call(lambda: self.client.table("email_templates").select("id").limit(1).execute())
+        return {"ok": True}
+
+    def list_templates(self) -> list[dict]:
+        return self._call(lambda: self.client.table("email_templates").select("*")
+                          .order("name").execute()).data
+
+    def save_template(self, data: dict[str, Any], *, template_id: str | None = None) -> dict:
+        row = {k: str(data.get(k, "")) for k in ("name", "subject", "body")}
+        row["id"] = str(uuid.UUID(template_id)) if template_id else str(uuid.uuid4())
+        res = self._call(lambda: self.client.table("email_templates").upsert(row, on_conflict="id").execute())
+        return res.data[0]
+
+    def delete_template(self, template_id: str) -> bool:
+        res = self._call(lambda: self.client.table("email_templates").delete()
+                         .eq("id", str(uuid.UUID(template_id))).execute())
+        return bool(res.data)
+
+    # ---- outreach: mails --------------------------------------------------------
+
+    OUTREACH_FIELDS = ("application_id", "email", "name", "subject", "body", "resume", "status",
+                       "error", "gmail_message_id", "sent_at", "replied_at")
+
+    def add_outreach(self, rows: list[dict[str, Any]]) -> list[dict]:
+        """Insert queued mails (app-generated IDs, so a retried request can't double them)."""
+        clean = []
+        for r in rows:
+            row = {k: r[k] for k in self.OUTREACH_FIELDS if k in r}
+            row["id"] = str(uuid.UUID(r["id"])) if r.get("id") else str(uuid.uuid4())
+            row["email"] = row["email"].strip().lower()
+            clean.append(row)
+        if not clean:
+            return []
+        return self._call(lambda: self.client.table("outreach").upsert(clean, on_conflict="id").execute()).data
+
+    def update_outreach(self, outreach_id: str, data: dict[str, Any]) -> dict | None:
+        fields = {k: data[k] for k in self.OUTREACH_FIELDS if k in data}
+        res = self._call(lambda: self.client.table("outreach").update(fields)
+                         .eq("id", str(uuid.UUID(outreach_id))).execute())
+        return res.data[0] if res.data else None
+
+    def get_outreach(self, outreach_id: str) -> dict | None:
+        res = self._call(lambda: self.client.table("outreach").select("*")
+                         .eq("id", str(uuid.UUID(outreach_id))).limit(1).execute())
+        return res.data[0] if res.data else None
+
+    def list_outreach(self, *, application_id: str | None = None, statuses: list[str] | None = None,
+                      limit: int = 500) -> list[dict]:
+        def q():
+            query = self.client.table("outreach").select("*")
+            if application_id:
+                query = query.eq("application_id", str(uuid.UUID(application_id)))
+            if statuses:
+                query = query.in_("status", statuses)
+            return query.order("created_at", desc=True).limit(min(max(limit, 1), PAGE)).execute()
+        return self._call(q).data
+
+    def previous_contacts(self, emails: list[str]) -> list[dict]:
+        """Earlier mails (queued, sent or replied) to any of these addresses."""
+        emails = sorted({e.strip().lower() for e in emails if e})
+        if not emails:
+            return []
+        out: list[dict] = []
+        for i in range(0, len(emails), 100):   # keep URLs short
+            chunk = emails[i:i + 100]
+            out += self._call(lambda: self.client.table("outreach")
+                              .select("id,email,name,status,sent_at,application_id,subject")
+                              .in_("email", chunk).in_("status", ["queued", "sent", "replied"])
+                              .order("created_at", desc=True).execute()).data
+        return out
+
+    def count_sent_since(self, since: datetime, *, include_queued: bool = True) -> int:
+        """Mails sent (or replied to) since a moment, plus, by default, those still
+        queued (they're about to go)."""
+        sent = self._call(lambda: self.client.table("outreach").select("id", count="exact")
+                          .in_("status", ["sent", "replied"]).gte("sent_at", since.isoformat())
+                          .limit(1).execute())
+        total = sent.count or 0
+        if include_queued:
+            queued = self._call(lambda: self.client.table("outreach").select("id", count="exact")
+                                .eq("status", "queued").limit(1).execute())
+            total += queued.count or 0
+        return total
 
     # ---- helpers ------------------------------------------------------------------
 

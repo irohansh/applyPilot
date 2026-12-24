@@ -96,7 +96,9 @@ def start() -> None:
     else:
         raise RuntimeError("test Postgres did not start")
     _psql(ROLES_SQL)
-    _psql((ROOT / "migrations" / "001_applications.sql").read_text())
+    for sql in sorted((ROOT / "migrations").glob("*.sql")):
+        _psql(sql.read_text())
+        _psql(sql.read_text())      # every migration must be safe to re-run
     _podman("run", "-d", "--pod", POD, "--name", f"{POD}-rest",
             "-e", "PGRST_DB_URI=postgres://authenticator:test@127.0.0.1:5432/postgres",
             "-e", "PGRST_DB_SCHEMAS=public", "-e", "PGRST_DB_ANON_ROLE=anon",
@@ -114,5 +116,6 @@ def stop() -> None:
 
 
 def wipe() -> None:
-    httpx.delete(BASE_URL + "/applications", params={"id": "not.is.null"},
-                 headers={"Authorization": f"Bearer {SERVICE_KEY}"}, timeout=5).raise_for_status()
+    for table in ("outreach", "email_templates", "applications"):
+        httpx.delete(f"{BASE_URL}/{table}", params={"id": "not.is.null"},
+                     headers={"Authorization": f"Bearer {SERVICE_KEY}"}, timeout=5).raise_for_status()
