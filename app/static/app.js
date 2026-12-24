@@ -454,31 +454,40 @@ window.addEventListener("beforeunload", (e) => {
 
 // ---------- run: pre-flight + progress ----------
 
-$("#run-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
+async function startRun(force = false) {
   const box = $("#run-check");
   box.className = "notice";
+  box.hidden = true;
+  const btn = $("#run-form button[type=submit]");
+  btn.disabled = true;
   try {
-    const res = await api("/api/run/check", {
+    await api("/api/run/start", {
       method: "POST",
-      body: { url: $("#run-url").value, resume: $("#run-resume").value },
+      body: { url: $("#run-url").value, resume: $("#run-resume").value, force },
     });
     setDbStatus(true);
-    const j = res.job;
-    const parts = [el("div", { textContent: `Detected: ${j.ats} · company "${j.company || "?"}" · job ID "${j.job_id || "?"}"` })];
-    if (res.duplicates.length) {
-      box.classList.add("warn");
-      parts.push(el("strong", { textContent: "You may have applied already:" }), dupList(res.duplicates));
-    }
-    parts.push(el("div", { className: "muted", textContent: "Supabase is reachable. Automatic filling is not built yet (stage 3)." }));
-    box.replaceChildren(...parts);
+    lastPauseId = -1;
+    pollRun();
+    loadApps();
   } catch (err) {
-    box.classList.add("err");
-    if (err.kind) setDbStatus(false, err.message);
-    box.replaceChildren(el("div", { textContent: `Can't start: ${err.message}` }));
+    if (err.status === 409 && err.kind === "duplicate") {
+      box.classList.add("warn");
+      const again = el("button", { type: "button", textContent: "Start anyway" });
+      again.addEventListener("click", () => startRun(true));
+      box.replaceChildren(el("strong", { textContent: "You may have applied to this job already:" }),
+        dupList(err.data.duplicates), el("div", { className: "dialog-actions" }, again));
+    } else {
+      box.classList.add("err");
+      if (err.kind) setDbStatus(false, err.message);
+      box.replaceChildren(el("div", { textContent: `Can't start: ${err.message}` }));
+    }
+    box.hidden = false;
+  } finally {
+    btn.disabled = false;
   }
-  box.hidden = false;
-});
+}
+
+$("#run-form").addEventListener("submit", (e) => { e.preventDefault(); startRun(false); });
 
 // ---------- resume upload ----------
 
@@ -546,20 +555,104 @@ $("#resume-file").addEventListener("change", async (e) => {
   }
 });
 
-async function pollRun() {
+let lastPauseId = -1;
+let lastPhase = "";
+
+function attentionItem(it) {
+  const li = el("li", { className: "attn" });
+  li.dataset.fid = it.fid;
+  li.append(el("div", { className: "attn-label" },
+    el("strong", { textContent: it.label || "(unlabelled field)" }),
+    it.required ? el("span", { className: "req", textContent: "required" }) : null));
+  li.append(el("div", { className: "muted small", textContent: it.reason }));
+  if (!it.answerable) return li;
+  let input;
+  if (it.field_kind === "checkboxes") {
+    input = el("div", { className: "attn-choices" }, ...it.options.map((o) =>
+      el("label", { className: "inline-check" }, el("input", { type: "checkbox", value: o }), document.createTextNode(" " + o))));
+    input.dataset.multi = "1";
+  } else if (it.options.length) {
+    input = el("select", {}, el("option", { value: "", textContent: "Choose…" }),
+      ...it.options.map((o) => el("option", { value: o, textContent: o })));
+  } else if (it.field_kind === "textarea") {
+    input = el("textarea", { rows: 3 });
+  } else {
+    input = el("input", { type: "text" });
+  }
+  input.classList.add("attn-input");
+  input.setAttribute("aria-label", `Answer: ${it.label}`);
+  li.append(input);
+  if (it.rememberable) {
+    li.append(el("label", { className: "inline-check small muted" },
+      el("input", { type: "checkbox", className: "attn-remember" }),
+      document.createTextNode(" Remember this answer for future applications")));
+  }
+  return li;
+}
+
+function collectAnswers() {
+  const answers = {}, remember = [];
+  for (const li of $$("#run-attention li.attn")) {
+    const input = $(".attn-input", li);
+    if (!input) continue;
+    const value = input.dataset.multi
+      ? $$("input[type=checkbox]:checked", input).map((c) => c.value)
+      : input.value.trim();
+    if (value.length) {
+      answers[li.dataset.fid] = value;
+      if ($(".attn-remember", li)?.checked) remember.push(li.dataset.fid);
+    }
+  }
+  return { answers, remember };
+}
+
+async function runAction(path, body) {
   try {
-    const r = await api("/api/run");
-    const phase = $("#run-phase");
-    phase.textContent = r.phase;
-    phase.dataset.phase = r.phase;
-    $("#run-summary").textContent = r.phase === "idle" ? "No run in progress"
-      : `${r.url} · page ${r.page} · ${r.resume}`;
-    const pause = $("#run-pause");
-    pause.hidden = !r.pause_reason;
-    pause.textContent = r.pause_reason ? `Paused: ${r.pause_reason}` : "";
-    $("#run-events").replaceChildren(...r.events.slice().reverse().map((ev) =>
-      el("li", { className: ev.level, textContent: `${ev.ts.slice(11, 19)}  ${ev.message}` })));
-  } catch { /* server restarting */ }
+    return await api(path, { method: "POST", body });
+  } catch (err) {
+    toast(err.message);
+    return null;
+  } finally {
+    pollRun();
+  }
+}
+
+$("#run-continue").addEventListener("click", () => runAction("/api/run/continue", collectAnswers()));
+$("#run-stop").addEventListener("click", () => runAction("/api/run/stop"));
+$("#run-applied").addEventListener("click", async () => {
+  if (await runAction("/api/run/mark-applied")) loadApps();
+});
+
+async function pollRun() {
+  let r;
+  try { r = await api("/api/run"); } catch { return; }   // server restarting
+  const phase = $("#run-phase");
+  phase.textContent = r.phase;
+  phase.dataset.phase = r.phase;
+  let host = "";
+  try { host = new URL(r.url).hostname; } catch { /* idle */ }
+  $("#run-summary").textContent = r.phase === "idle" ? "No run in progress"
+    : [r.company || host, r.role, r.page ? `page ${r.page}` : "", r.resume].filter(Boolean).join(" · ");
+
+  const waiting = r.phase === "paused" || r.phase === "review";
+  $("#run-continue").hidden = !waiting;
+  $("#run-continue").textContent = r.phase === "review" ? "Check the page again" : "Continue";
+  $("#run-stop").hidden = !["running", "paused", "review"].includes(r.phase);
+  $("#run-applied").hidden = !(r.application_id && ["paused", "review", "stopped", "error"].includes(r.phase));
+
+  const pause = $("#run-pause");
+  pause.hidden = !r.pause_reason;
+  pause.className = `notice ${r.phase === "error" ? "err" : r.phase === "applied" ? "ok" : "warn"}`;
+  if (r.pause_id !== lastPauseId) {      // redraw only on a new pause, so typing isn't wiped
+    lastPauseId = r.pause_id;
+    $("#run-pause-reason").textContent = r.pause_reason;
+    $("#run-attention").replaceChildren(...r.attention.map(attentionItem));
+  }
+  if (r.phase === "applied" && lastPhase && lastPhase !== "applied") loadApps();
+  lastPhase = r.phase;
+
+  $("#run-events").replaceChildren(...r.events.slice().reverse().map((ev) =>
+    el("li", { className: ev.level, textContent: `${ev.ts.slice(11, 19)}  ${ev.message}` })));
 }
 
 // ---------- start ----------

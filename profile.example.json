@@ -1,0 +1,32 @@
+{
+  "_notes": "Copy to profile.json (git-ignored) and fill in. Leave a value empty if you don't want it used. Salary, work authorization and sponsorship are only ever taken from this file; if they're empty the filler pauses and asks you.",
+
+  "first_name": "",
+  "last_name": "",
+  "preferred_name": "",
+  "email": "",
+  "phone": "+91 ",
+  "location": { "city": "", "state": "", "country": "India" },
+
+  "current_company": "",
+  "current_title": "",
+  "links": { "linkedin": "", "github": "", "portfolio": "", "website": "" },
+
+  "work_authorization": {
+    "India": "",
+    "United States": ""
+  },
+  "requires_sponsorship": {
+    "India": "",
+    "United States": ""
+  },
+  "salary_expectation": "",
+
+  "notice_period": "",
+  "earliest_start_date": "",
+  "willing_to_relocate": "",
+
+  "custom_answers": [
+    { "question": "How did you hear about this job?", "answer": "" }
+  ]
+}

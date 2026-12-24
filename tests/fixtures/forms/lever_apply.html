@@ -1,0 +1,46 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Acme Robotics - Platform Engineer</title>
+<style>li{list-style:none;margin:6px 0} .application-label{font-weight:bold}</style></head>
+<body>
+<form id="application-form" onsubmit="event.preventDefault()">
+<ul>
+  <li class="application-question resume"><div class="application-label">Resume/CV <span class="required">✱</span></div>
+    <input type="file" name="resume" id="resume-upload-input"></li>
+  <li class="application-question"><label><div class="application-label">Full name<span class="required">✱</span></div>
+    <div class="application-field"><input type="text" name="name" required></div></label></li>
+  <li class="application-question"><label><div class="application-label">Email<span class="required">✱</span></div>
+    <div class="application-field"><input type="email" name="email" required></div></label></li>
+  <li class="application-question"><label><div class="application-label">Phone</div>
+    <div class="application-field"><input type="text" name="phone"></div></label></li>
+  <li class="application-question"><label><div class="application-label">Current location<span class="required">✱</span></div>
+    <div class="application-field"><input type="text" name="location" id="location-input" required></div></label></li>
+  <li class="application-question"><label><div class="application-label">Current company</div>
+    <div class="application-field"><input type="text" name="org"></div></label></li>
+  <li class="application-question"><label><div class="application-label">LinkedIn URL</div>
+    <div class="application-field"><input type="text" name="urls[LinkedIn]"></div></label></li>
+  <li class="application-question"><label><div class="application-label">GitHub URL</div>
+    <div class="application-field"><input type="text" name="urls[GitHub]"></div></label></li>
+  <li class="application-question custom-question"><div class="application-label"><div class="text">Which languages do you speak fluently?<span class="required">✱</span></div></div>
+    <div class="application-field"><ul>
+      <li><label><input type="checkbox" name="cards[a][field0]" value="English" required><span>English</span></label></li>
+      <li><label><input type="checkbox" name="cards[a][field0]" value="Hindi" required><span>Hindi</span></label></li>
+      <li><label><input type="checkbox" name="cards[a][field0]" value="French" required><span>French</span></label></li>
+    </ul></div></li>
+  <li class="application-question custom-question"><div class="application-label"><div class="text">Are you currently enrolled in a degree program?<span class="required">✱</span></div></div>
+    <div class="application-field"><ul>
+      <li><label><input type="radio" name="cards[b][field0]" value="Yes" required><span>Yes</span></label></li>
+      <li><label><input type="radio" name="cards[b][field0]" value="No" required><span>No</span></label></li>
+    </ul></div></li>
+  <li class="application-question custom-question"><div class="application-label"><div class="text">Please tell us how you heard about this opportunity.<span class="required">✱</span></div></div>
+    <div class="application-field"><select name="cards[c][field0]" required><option value="">Select...</option><option>LinkedIn</option><option>Job board</option></select></div></li>
+  <li class="application-question custom-question"><div class="application-label"><div class="text">What has been your proudest accomplishment?</div></div>
+    <div class="application-field"><textarea name="cards[d][field0]"></textarea></div></li>
+  <li class="application-question custom-question"><div class="application-label"><div class="text">Do you consent to Acme processing your data for this application?<span class="required">✱</span></div></div>
+    <div class="application-field"><ul>
+      <li><label><input type="radio" name="cards[e][field0]" value="Yes, I consent" required><span>Yes, I consent</span></label></li>
+      <li><label><input type="radio" name="cards[e][field0]" value="No, I do not consent" required><span>No, I do not consent</span></label></li>
+    </ul></div></li>
+</ul>
+<button type="button" id="btn-submit" onclick="window.__submitted = true; location.href = 'lever_thanks.html'">SUBMIT APPLICATION</button>
+</form>
+<script>window.__submitted = false;</script>
+</body></html>

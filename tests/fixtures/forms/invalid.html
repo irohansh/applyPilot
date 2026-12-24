@@ -1,0 +1,6 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Form</title></head><body>
+<form onsubmit="event.preventDefault()"><div class="field"><label for="email">Email*</label><input id="email" type="email" required>
+<div class="error-message" id="err" hidden>Something went wrong with this field</div></div>
+<button type="submit">Submit application</button></form>
+<script>document.getElementById("email").addEventListener("input", (e) => { e.target.setAttribute("aria-invalid", "true"); document.getElementById("err").hidden = false; });</script>
+</body></html>

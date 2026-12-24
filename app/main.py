@@ -8,6 +8,7 @@ import itertools
 import os
 import re
 import tempfile
+from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
 from typing import Iterator, Literal
@@ -23,6 +24,7 @@ from pydantic import BaseModel, Field, field_validator
 from .config import Settings, load_settings
 from .db import STATUSES, Database, DatabaseError
 from .jobs import clean_http_url, parse_job_url
+from .filler.worker import BrowserWorker, Busy, Job
 from .run_state import RunState
 
 HERE = Path(__file__).resolve().parent
@@ -78,6 +80,15 @@ class RunCheckIn(_UrlMixin):
     resume: str = Field(..., min_length=1, max_length=300)
 
 
+class RunStartIn(RunCheckIn):
+    force: bool = False   # start even though it looks like a duplicate
+
+
+class RunContinueIn(BaseModel):
+    answers: dict[str, str | list[str]] = Field(default_factory=dict, max_length=200)
+    remember: list[str] = Field(default_factory=list, max_length=200)
+
+
 def _csv_cell(v) -> str:
     """Neutralise spreadsheet formulas (CSV injection) in exported text."""
     s = "" if v is None else str(v)
@@ -85,15 +96,22 @@ def _csv_cell(v) -> str:
 
 
 def create_app(settings: Settings | None = None, *, db: Database | None = None,
-               extra_hosts: set[str] = frozenset()) -> FastAPI:
+               extra_hosts: set[str] = frozenset(), worker=None) -> FastAPI:
     settings = settings or load_settings()
     db = db or Database(settings.supabase_url, settings.supabase_key)
-    run = RunState()
+    run = worker.run if worker is not None else RunState()
+    worker = worker or BrowserWorker(settings, db, run)
     allowed_hosts = LOCAL_HOSTS | set(extra_hosts)
 
-    app = FastAPI(title="ApplyPilot", docs_url="/api/docs", redoc_url=None)
+    @asynccontextmanager
+    async def lifespan(app):
+        yield
+        worker.shutdown()
+
+    app = FastAPI(title="ApplyPilot", docs_url="/api/docs", redoc_url=None, lifespan=lifespan)
     app.state.db = db
     app.state.run = run
+    app.state.worker = worker
     app.state.settings = settings
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
@@ -273,6 +291,65 @@ def create_app(settings: Settings | None = None, *, db: Database | None = None,
         info = parse_job_url(body.url)
         dups = db.find_duplicates(url=body.url, company=info.company, job_id=info.job_id)
         return {"job": info.to_dict(), "duplicates": dups}
+
+    @app.post("/api/run/start")
+    def run_start(body: RunStartIn):
+        """Start filling: Supabase must be reachable (a Draft is saved first),
+        and you're warned about duplicates unless force is set."""
+        if worker.busy:
+            raise HTTPException(409, "A run is already in progress. Stop it first.")
+        if body.resume not in {r["name"] for r in list_resumes()}:
+            raise HTTPException(400, "Unknown resume; upload it first")
+        db.health()
+        info = parse_job_url(body.url)
+        dups = db.find_duplicates(url=body.url, company=info.company, job_id=info.job_id)
+        draft = next((d for d in dups if d["status"] == "Draft" and d["match"] == "same link"), None)
+        others = [d for d in dups if d is not draft]
+        if others and not body.force:
+            return JSONResponse(status_code=409, content={
+                "detail": "You may have applied to this job already.", "kind": "duplicate", "duplicates": others})
+        if draft:
+            app_id = draft["id"]
+            if draft.get("resume") != body.resume:
+                db.update(app_id, {"resume": body.resume})
+        else:
+            app_id = db.create({"company": info.company, "job_id": info.job_id, "url": body.url,
+                                "resume": body.resume, "status": "Draft"})["id"]
+        try:
+            worker.start(Job(url=body.url, resume_path=settings.resumes_dir / body.resume,
+                             resume_name=body.resume, application_id=app_id, ats=info.ats))
+        except Busy as e:
+            raise HTTPException(409, str(e))
+        return run.snapshot()
+
+    @app.post("/api/run/continue")
+    def run_continue(body: RunContinueIn):
+        if run.phase not in ("paused", "review"):
+            raise HTTPException(409, "The run isn't waiting for you.")
+        worker.cont(body.answers, body.remember)
+        return {"ok": True}
+
+    @app.post("/api/run/stop")
+    def run_stop():
+        if not worker.busy:
+            raise HTTPException(409, "No run in progress.")
+        worker.stop()
+        return {"ok": True}
+
+    @app.post("/api/run/mark-applied")
+    def run_mark_applied():
+        app_id = run.application_id
+        if not app_id:
+            raise HTTPException(409, "This run has no saved application.")
+        row = db.update(app_id, {"status": "Applied"})
+        if row is None:
+            raise HTTPException(404, "The application was deleted from the tracker.")
+        msg = f"Saved as Applied. Follow-up on {row.get('follow_up_on') or 'not set'}."
+        run.pause("applied", msg)
+        run.log("Marked Applied from the dashboard.")
+        if worker.busy:
+            worker.applied(msg)
+        return row
 
     @app.get("/api/run")
     def run_status():

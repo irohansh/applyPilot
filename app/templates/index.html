@@ -44,8 +44,15 @@
       <div class="run-head">
         <span class="phase" id="run-phase" data-phase="idle">idle</span>
         <span id="run-summary" class="muted"></span>
+        <span class="spacer"></span>
+        <button type="button" id="run-continue" class="primary" hidden>Continue</button>
+        <button type="button" id="run-applied" hidden>Mark as applied</button>
+        <button type="button" id="run-stop" class="link danger" hidden>Stop</button>
       </div>
-      <div id="run-pause" class="notice warn" hidden></div>
+      <div id="run-pause" class="notice warn" hidden>
+        <div id="run-pause-reason"></div>
+        <ul id="run-attention" class="attention"></ul>
+      </div>
       <ol id="run-events" class="events"></ol>
     </div>
   </section>

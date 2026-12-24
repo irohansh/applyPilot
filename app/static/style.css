@@ -95,7 +95,16 @@ button.link.danger { color: var(--err-text); }
 
 .run-progress { margin-top: 14px; }
 .run-head { display: flex; gap: 10px; align-items: center; min-width: 0; }
-.run-head #run-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run-head { flex-wrap: wrap; }
+.run-head #run-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 0 1 auto; }
+.notice.ok { border-color: var(--ok); }
+.attention { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 10px; }
+.attn { display: grid; gap: 4px; padding: 8px 10px; background: var(--card); border: 1px solid var(--border); border-radius: 6px; }
+.attn-label { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; overflow-wrap: anywhere; }
+.attn .req { font-size: 11px; color: var(--err-text); text-transform: uppercase; letter-spacing: .04em; }
+.attn-input { width: 100%; max-width: 560px; }
+.attn-choices { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.inline-check { display: inline-flex; align-items: center; gap: 4px; }
 .phase {
   font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em;
   padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border);
@@ -104,6 +113,7 @@ button.link.danger { color: var(--err-text); }
 .phase[data-phase="paused"], .phase[data-phase="review"] { background: var(--warn-bg); border-color: var(--warn-border); }
 .phase[data-phase="error"] { background: var(--err-bg); border-color: var(--err-border); }
 .phase[data-phase="applied"] { color: var(--ok); border-color: var(--ok); }
+.phase[data-phase="stopped"] { color: var(--muted); }
 .events { list-style: none; margin: 10px 0 0; padding: 0; max-height: 180px; overflow: auto;
   font-family: ui-monospace, monospace; font-size: 12px; }
 .events li { padding: 1px 0; white-space: pre-wrap; }
