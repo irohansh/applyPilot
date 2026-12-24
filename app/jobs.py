@@ -107,6 +107,11 @@ def parse_job_url(url: str) -> JobUrlInfo:
     # Workday: <tenant>.wd<N>.myworkdayjobs.com/[locale/]<site>/job/<loc>/<Title>_<REQID>
     if host.endswith("myworkdayjobs.com"):
         company = host.split(".")[0]
+        # the career-site segment is often the real name ("United_Airlines")
+        site = segs[segs.index("job") - 1] if "job" in segs and segs.index("job") > 0 else ""
+        if site and not re.fullmatch(r"[a-z]{2}-[A-Z]{2}|external|careers?|jobs|search|[A-Za-z]*_?(External|Careers?)(_Site)?", site, re.I) \
+                and "_" in site:
+            company = site.replace("_", " ")
         job_id = ""
         if "job" in segs:
             tail = segs[segs.index("job") + 1:]

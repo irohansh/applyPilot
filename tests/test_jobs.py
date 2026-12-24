@@ -50,3 +50,11 @@ def test_clean_http_url():
     for bad in ("javascript:alert(1)", "JavaScript:x", "file:///etc/passwd", "data:text/html,x", "https://"):
         with pytest.raises(ValueError):
             clean_http_url(bad)
+
+
+def test_workday_company_from_site_segment():
+    from app.jobs import parse_job_url
+    u = "https://united.wd5.myworkdayjobs.com/United_Airlines/job/GGN---Gurugram-DLF-Downtown/Intern---Data-Analytics_GGN00002711-2"
+    assert (parse_job_url(u).company, parse_job_url(u).job_id) == ("United Airlines", "GGN00002711-2")
+    assert parse_job_url("https://acme.wd1.myworkdayjobs.com/en-US/External/job/Remote/Engineer_R123").company == "acme"
+    assert parse_job_url("https://acme.wd1.myworkdayjobs.com/Acme_Careers/job/X/Y_R9").company == "acme"
