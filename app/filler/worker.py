@@ -35,7 +35,7 @@ from ..resume_text import ResumeError, resume_text
 from ..run_state import RunState
 from . import browser as br
 from .answers import ASK_MESSAGES, Decision, Resolver
-from .classify import Field, norm, standard_key
+from .classify import Field, norm, standard_key, standard_value
 from .llm import Answerer
 
 log = logging.getLogger("applypilot.worker")
@@ -267,6 +267,8 @@ class BrowserWorker:
             self._drain()
             sc = br.scan(page)
             self._job_info(job, sc)
+            if not st.resolver.job_page and sc.title:
+                st.resolver.job_page = {"title": sc.title, "url": job.url}
 
             if sc.password and not any(f.kind != "file" for f in sc.fields if standard_key(f) != "email"):
                 self._pause_user(page, st, "Please log in (or create the account) in the browser, then click Continue.", [])
@@ -275,7 +277,22 @@ class BrowserWorker:
                 self._pause_user(page, st, "A CAPTCHA or human check is showing. Solve it in the browser, then click Continue.", [])
                 continue
 
-            if not [f for f in sc.fields if f.kind != "file"]:
+            nav0 = br.classify_buttons(sc)
+            only_files = sc.fields and all(f.kind == "file" for f in sc.fields)
+            if not sc.fields and st.pages:
+                # A step without fields after the form started: Workday's Review page, or an info step.
+                if nav0.submit:
+                    return "review"
+                if nav0.next:
+                    sig = sc.signature()
+                    st.next_clicks[sig] += 1
+                    if st.next_clicks[sig] > MAX_SAME_PAGE:
+                        raise _Fail(f"The same page came back after {MAX_SAME_PAGE} tries.")
+                    run.log(f"Clicking “{nav0.next[0].text}”")
+                    br.click(sc, nav0.next[0])
+                    self._settle(page)
+                    continue
+            if not sc.fields or (only_files and not (nav0.next or nav0.submit or nav0.unsure)):
                 if self._open_form(page, job, sc, st):
                     continue
                 self._pause_user(page, st, "I couldn't find the application form. Open it in the browser, then click Continue.", [])
@@ -326,7 +343,7 @@ class BrowserWorker:
 
     def _open_form(self, page, job: Job, sc, st: "_RunVars") -> bool:
         st.open_tries += 1
-        if st.open_tries > 3:
+        if st.open_tries > 4:
             return False
         u = urlsplit(page.url)
         if u.netloc.endswith("lever.co") and not u.path.rstrip("/").endswith("/apply") \
@@ -363,10 +380,21 @@ class BrowserWorker:
                 st.fill_tries[fid] += 1
                 st.decided.pop(fid, None)
 
+        # Site defaults (e.g. Country preset to the US) that disagree with profile.json: correct once.
+        for f in sc.fields:
+            if f.filled and f.fid not in st.corrected and f.kind in ("select", "dropdown", "combobox"):
+                key = standard_key(f)
+                want = standard_value(key, st.profile) if key in ("country", "state") else ""
+                st.corrected.add(f.fid)
+                if want and norm(want) not in norm(str(f.value)):
+                    run.log(f"“{_short(f.label, 50)}” was preset to {_short(f.value, 40)}; using your profile.")
+                    f.value = ""
+                    st.decided.pop(f.fid, None)
+
         todo = [f for f in sc.fields if not f.filled and f.fid not in st.decided and f.fid not in st.files_done]
         for f in todo:
-            if f.kind == "combobox" and not f.options and standard_key(f) != "city":
-                f.options = br.read_combo_options(page, sc, f)
+            if f.kind in ("combobox", "dropdown") and not f.options and standard_key(f) != "city":
+                f.options = br.read_options(page, sc, f)
         if todo:
             st.decided.update(st.resolver.resolve(todo))
 
@@ -520,6 +548,9 @@ class BrowserWorker:
             role, company = m.group(1), m.group(2)
         elif urlsplit(sc.url).netloc.endswith("lever.co") and " - " in sc.title:
             company, role = (x.strip() for x in sc.title.split(" - ", 1))
+        elif urlsplit(sc.url).netloc.endswith("myworkdayjobs.com") and "/job/" in sc.url \
+                and not re.search(r"^(workday|sign in|create account|just a moment)", sc.title, re.I):
+            role = sc.title.strip()
         if not role:
             return
         self.run.set(company=company, role=role)
@@ -560,6 +591,7 @@ class _RunVars:
         self.filled: set[str] = set()
         self.files_done: set[str] = set()
         self.acked: set[str] = set()
+        self.corrected: set[str] = set()
         self.logged_skip: set[str] = set()
         self.fill_tries: Counter = Counter()
         self.error_tries: Counter = Counter()

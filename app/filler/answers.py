@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Callable
 
 from .. import profile as prof
-from .classify import (RESTRICTED, Field, best_option, custom_answer, evidence_ok, file_role,
+from .classify import (RESTRICTED, SENSITIVE, Field, best_option, custom_answer, evidence_ok, file_role,
                        standard_key, standard_value, topics_of)
 from .llm import Answerer, LlmAnswer, LlmError
 
@@ -59,6 +59,7 @@ class Resolver:
         self.resume_path = resume_path
         self.answerer = answerer
         self.log = log
+        self.job_page: dict = {}       # {"title", "url"} of the current page, for context
 
     # ---- entry point ----------------------------------------------------------------
 
@@ -118,6 +119,8 @@ class Resolver:
                 else Decision(f.fid, "skip", reason=f"{role.replace('_', ' ')} upload left empty")
 
         topics = topics_of(f.label, f.options)
+        if SENSITIVE.search(f.section or ""):
+            topics.add("sensitive")       # e.g. everything under "Voluntary Self-Identification"
         if "consent" in topics or f.kind == "checkbox":
             return Decision(f.fid, "ask", kind="consent", reason=ASK_MESSAGES["consent"])
         if "sensitive" in topics:
@@ -137,7 +140,7 @@ class Resolver:
         if key:
             v = standard_value(key, self.profile)
             if v:
-                if f.kind in ("select", "multiselect") or (f.kind == "combobox" and f.options and key != "city"):
+                if f.kind in ("select", "multiselect", "dropdown") or (f.kind == "combobox" and f.options and key != "city"):
                     match = best_option(v, f.options)
                     if match:
                         return Decision(f.fid, "fill", match, "profile.json")
@@ -179,6 +182,10 @@ class Resolver:
     @staticmethod
     def _payload(f: Field) -> dict:
         d = {"id": f.fid, "question": f.label, "type": f.kind, "required": f.required}
+        if f.section:
+            d["section"] = f.section
+        if f.kind == "date":
+            d["format"] = "YYYY-MM-DD" if "DD" in f.parts else "YYYY-MM"
         if f.options:
             d["options"] = f.options[:200]
         if f.hint:
@@ -198,7 +205,7 @@ class Resolver:
             return [(f, None) for f in fields]
         try:
             answers = self.answerer.general([self._payload(f) for f in fields],
-                                            prof.general_subset(self.profile), self.resume)
+                                            prof.general_subset(self.profile), self.resume, self.job_page)
         except LlmError as e:
             self.log(f"Claude unavailable: {e}. Those questions need you.", "warn")
             return [(f, None) for f in fields]
@@ -225,7 +232,7 @@ class Resolver:
                                       reason="Needs Claude to match your profile answer to this question. Answer here or in the browser.")
             return out
         try:
-            answers = self.answerer.restricted([self._payload(f) for f in ready], subset)
+            answers = self.answerer.restricted([self._payload(f) for f in ready], subset, self.job_page)
         except LlmError as e:
             self.log(f"Claude unavailable: {e}. Those questions need you.", "warn")
             answers = []
