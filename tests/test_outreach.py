@@ -184,3 +184,13 @@ def test_status_token_file_and_disconnect(tmp_path, monkeypatch):
     g.disconnect()
     assert not g.connected and not (tmp_path / "t.json").exists()
     assert revoked == [("https://oauth2.googleapis.com/revoke", {"token": "r-token"})]
+
+
+def test_config_problems(tmp_path):
+    cid = "123-abc.apps.googleusercontent.com"
+    assert Gmail(cid, "GOCSPX-secret", tmp_path / "t").config_problem() == ""
+    assert "contains the client ID" in Gmail(cid, cid, tmp_path / "t").config_problem()
+    assert "should end with" in Gmail("GOCSPX-x", "GOCSPX-y", tmp_path / "t").config_problem()
+    assert "Set GMAIL_CLIENT_ID" in Gmail("", "", tmp_path / "t").config_problem()
+    with pytest.raises(GmailError, match="contains the client ID"):
+        Gmail(cid, cid, tmp_path / "t").connect()

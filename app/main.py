@@ -312,6 +312,7 @@ def create_app(settings: Settings | None = None, *, db: Database | None = None,
     @app.get("/api/gmail/status")
     def gmail_status():
         out = {"configured": gmail.configured, "connected": gmail.connected,
+               "config_problem": gmail.config_problem(),
                "connecting": connect_state["running"], "connect_error": connect_state["error"],
                "daily_limit": settings.outreach_daily_limit, "delay_seconds": settings.outreach_delay_seconds,
                "sender": sender.snapshot()}
@@ -325,8 +326,8 @@ def create_app(settings: Settings | None = None, *, db: Database | None = None,
 
     @app.post("/api/gmail/connect", status_code=202)
     def gmail_connect():
-        if not gmail.configured:
-            raise HTTPException(400, "Set GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET in .env, then restart.")
+        if problem := gmail.config_problem():
+            raise HTTPException(400, problem)
         if connect_state["running"]:
             return {"ok": True}
 

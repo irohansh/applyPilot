@@ -19,7 +19,7 @@ async function loadStatus() {
   $(".label", pill).textContent = !s.configured ? "Not set up" : s.connecting ? "Waiting for Google…"
     : s.connected ? "Connected" : "Not connected";
   $("#gmail-help").hidden = s.configured;
-  $("#gmail-connect").hidden = !s.configured || s.connected;
+  $("#gmail-connect").hidden = !s.configured || s.connected || !!s.config_problem;
   $("#gmail-connect").disabled = s.connecting;
   $("#gmail-disconnect").hidden = !s.connected;
   const snd = s.sender;
@@ -30,9 +30,9 @@ async function loadStatus() {
   $("#send-cancel").hidden = !s.queued;
   const msg = $("#sender-msg");
   const text = snd.running ? `Sending${snd.current ? " to " + snd.current : ""}… (${snd.sent} sent${snd.failed ? ", " + snd.failed + " failed" : ""})`
-    : snd.message || s.connect_error;
+    : s.config_problem || snd.message || s.connect_error;
   msg.hidden = !text;
-  msg.className = `notice ${/^Stopped|failed|limit/i.test(text || "") || s.connect_error ? "warn" : ""}`;
+  msg.className = `notice ${/^Stopped|failed|limit/i.test(text || "") || s.connect_error || s.config_problem ? "warn" : ""}`;
   msg.textContent = text || "";
   const dbm = $("#db-msg");
   dbm.hidden = s.db_ready !== false;

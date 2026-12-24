@@ -62,6 +62,18 @@ class Gmail:
     def configured(self) -> bool:
         return bool(self._client_id and self._client_secret)
 
+    def config_problem(self) -> str:
+        """Common .env mix-ups, caught before Google rejects them."""
+        cid, sec = self._client_id, self._client_secret
+        if not cid or not sec:
+            return "Set GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET in .env, then restart."
+        if not cid.endswith(".apps.googleusercontent.com"):
+            return "GMAIL_CLIENT_ID should end with .apps.googleusercontent.com."
+        if sec == cid or sec.endswith(".apps.googleusercontent.com"):
+            return ("GMAIL_CLIENT_SECRET contains the client ID. Copy the client secret "
+                    "(it usually starts with GOCSPX-) from Google Cloud Console → Clients, then restart.")
+        return ""
+
     @property
     def connected(self) -> bool:
         try:
@@ -81,13 +93,23 @@ class Gmail:
 
     def connect(self, timeout_seconds: int = 300) -> None:
         """Opens your browser for Google's consent screen (blocking until done)."""
-        if not self.configured:
-            raise GmailError("Set GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET in .env first")
+        if problem := self.config_problem():
+            raise GmailError(problem)
         from google_auth_oauthlib.flow import InstalledAppFlow
+        from oauthlib.oauth2.rfc6749.errors import AccessDeniedError, InvalidClientError, OAuth2Error
         flow = InstalledAppFlow.from_client_config(self._client_config(), SCOPES)
-        creds = flow.run_local_server(host="localhost", port=0, open_browser=True,
-                                      timeout_seconds=timeout_seconds,
-                                      success_message="ApplyPilot can now send mail. You can close this tab.")
+        try:
+            creds = flow.run_local_server(host="localhost", port=0, open_browser=True,
+                                          timeout_seconds=timeout_seconds,
+                                          success_message="ApplyPilot can now send mail. You can close this tab.")
+        except InvalidClientError:
+            raise GmailError("Google rejected the client ID/secret. Check both values in .env belong to the "
+                             "same OAuth client (type Desktop app), then restart.") from None
+        except AccessDeniedError:
+            raise GmailError("Access was denied. On the consent screen, add your Gmail address as a test user, "
+                             "then try again.") from None
+        except OAuth2Error as e:
+            raise GmailError(f"Google sign-in failed: {e.error}") from None
         if not creds or not creds.refresh_token:
             raise GmailError("Google didn't return a refresh token; try connecting again")
         self._save(creds.to_json())
