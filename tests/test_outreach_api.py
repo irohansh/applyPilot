@@ -34,6 +34,9 @@ class FakeGmail:
     def disconnect(self):
         self.connected = False
 
+    def config_problem(self):
+        return ""
+
 
 @pytest.fixture
 def setup(settings, db):
@@ -223,3 +226,17 @@ def test_page_renders(setup):
     r = c.get("/outreach")
     assert r.status_code == 200 and "Referrals" in r.text and "{job_link}" in r.text
     assert "sb_secret_" not in r.text
+
+
+def test_missing_outreach_tables_name_migration_002(settings):
+    import httpx
+    from tests.conftest import mock_db
+    def handler(request):
+        return httpx.Response(404, json={"code": "PGRST205", "message": "Could not find the table 'public.outreach' in the schema cache"})
+    from app.db import NotMigrated
+    with pytest.raises(NotMigrated, match="002_outreach.sql"):
+        mock_db(handler).list_outreach()
+    def handler2(request):
+        return httpx.Response(404, json={"code": "PGRST202", "message": "Could not find the function public.search_applications"})
+    with pytest.raises(NotMigrated, match="001_applications.sql"):
+        mock_db(handler2).health()

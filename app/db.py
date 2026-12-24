@@ -84,6 +84,8 @@ UNKNOWN_HOST_MSG = ("The Supabase project address in SUPABASE_URL doesn't exist 
                     "Project Settings → Data API) into .env and restart the app.")
 SCHEMA_MSG = ("The applications table or its functions are missing. "
               "Run migrations/001_applications.sql in the Supabase SQL Editor.")
+OUTREACH_SCHEMA_MSG = ("The referral tables are missing. "
+                       "Run migrations/002_outreach.sql in the Supabase SQL Editor.")
 
 
 def _raise_for_status(resp: httpx.Response) -> None:
@@ -110,7 +112,9 @@ def _raise_for_status(resp: httpx.Response) -> None:
         raise AuthFailed("Supabase denied access. SUPABASE_SECRET_KEY must be the secret key, "
                          "not the publishable one.")
     if code in ("PGRST202", "PGRST205", "42P01", "42883"):
-        raise NotMigrated(SCHEMA_MSG)
+        path = resp.request.url.path if resp.request else ""
+        is_outreach = any(t in path or t in message for t in ("outreach", "email_templates"))
+        raise NotMigrated(OUTREACH_SCHEMA_MSG if is_outreach else SCHEMA_MSG)
     if status >= 500 or status in (408, 429) or not body:
         raise Unavailable(UNREACHABLE_MSG + f" (HTTP {status})")
     raise Rejected(f"Supabase rejected the change: {message or 'HTTP ' + str(status)}")
