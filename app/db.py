@@ -298,7 +298,9 @@ class Database:
                        "error", "gmail_message_id", "sent_at", "replied_at")
 
     def add_outreach(self, rows: list[dict[str, Any]]) -> list[dict]:
-        """Insert queued mails (app-generated IDs, so a retried request can't double them)."""
+        """Insert queued mails. IDs come from the browser, and existing IDs are
+        skipped (not overwritten), so a retried request can't resend anything.
+        Returns only the newly added rows."""
         clean = []
         for r in rows:
             row = {k: r[k] for k in self.OUTREACH_FIELDS if k in r}
@@ -307,7 +309,8 @@ class Database:
             clean.append(row)
         if not clean:
             return []
-        return self._call(lambda: self.client.table("outreach").upsert(clean, on_conflict="id").execute()).data
+        return self._call(lambda: self.client.table("outreach")
+                          .upsert(clean, on_conflict="id", ignore_duplicates=True).execute()).data
 
     def update_outreach(self, outreach_id: str, data: dict[str, Any]) -> dict | None:
         fields = {k: data[k] for k in self.OUTREACH_FIELDS if k in data}
