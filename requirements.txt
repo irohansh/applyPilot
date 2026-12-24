@@ -4,6 +4,8 @@ jinja2==3.1.6
 python-multipart==0.0.37
 python-dotenv==1.2.4
 supabase==2.34.3
+anthropic==2.25.0
+pypdf==7.4.2
 
 # dev / test (database tests also need podman for a throwaway Postgres + PostgREST)
 pytest==9.2.0
