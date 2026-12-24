@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ApplyPilot · Referrals</title>
+  <link rel="stylesheet" href="{{ url_for('static', path='style.css') }}">
+</head>
+<body>
+<header class="top">
+  <h1>ApplyPilot</h1>
+  <span class="muted">Referrals</span>
+  <span class="spacer"></span>
+  <a class="nav-link" href="/">Tracker</a>
+</header>
+
+<main>
+  <!-- ===== Gmail ===== -->
+  <section class="card" id="gmail-card">
+    <div class="row-between">
+      <h2>Gmail</h2>
+      <span id="gmail-status" class="db-status" data-state="checking"><span class="dot" aria-hidden="true"></span><span class="label">Checking…</span></span>
+    </div>
+    <p id="gmail-help" class="muted small" hidden>
+      Add <code>GMAIL_CLIENT_ID</code> and <code>GMAIL_CLIENT_SECRET</code> (a Google Cloud OAuth client of type
+      “Desktop app” with the Gmail API enabled) to <code>.env</code> and restart. See the README.
+    </p>
+    <div class="row-wrap">
+      <button type="button" id="gmail-connect" class="primary" hidden>Connect Gmail</button>
+      <button type="button" id="gmail-disconnect" class="link danger" hidden>Disconnect</button>
+      <span id="send-counts" class="muted small"></span>
+      <span class="spacer"></span>
+      <button type="button" id="send-resume" hidden>Send queued</button>
+      <button type="button" id="send-stop" hidden>Stop sending</button>
+      <button type="button" id="send-cancel" class="link danger" hidden>Cancel queued</button>
+    </div>
+    <div id="sender-msg" class="notice" hidden></div>
+    <div id="db-msg" class="notice err" hidden></div>
+  </section>
+
+  <!-- ===== Application + template ===== -->
+  <section class="card">
+    <h2>1 · Application and template</h2>
+    <div class="grid2">
+      <label class="field">Application
+        <select id="o-app"><option value="">(none)</option></select>
+      </label>
+      <label class="field">Attach resume
+        <select id="o-resume">
+          <option value="">(no attachment)</option>
+          {% for r in resumes %}<option value="{{ r.name }}">{{ r.name }}</option>{% endfor %}
+        </select>
+      </label>
+    </div>
+    <p id="o-app-info" class="muted small"></p>
+
+    <div class="row-wrap">
+      <label class="inline">Template
+        <select id="o-template"><option value="">New template…</option></select>
+      </label>
+      <input id="t-name" placeholder="Template name" maxlength="200" aria-label="Template name">
+      <button type="button" id="t-save">Save template</button>
+      <button type="button" id="t-delete" class="link danger" hidden>Delete</button>
+    </div>
+    <label class="field">Subject
+      <input id="t-subject" maxlength="300" placeholder="Referral for {role} at {company}">
+    </label>
+    <label class="field">Body
+      <textarea id="t-body" rows="9" placeholder="Hi {name},&#10;&#10;I'm applying for the {role} role at {company} ({job_link}) …"></textarea>
+    </label>
+    <p class="muted small">Placeholders:
+      {% for p in placeholders %}<button type="button" class="chip ph" data-ph="{{ p }}">{{ '{' ~ p ~ '}' }}</button>{% endfor %}
+      · <code>{name}</code> is the first name. A mail with any placeholder left unfilled can't be sent.</p>
+  </section>
+
+  <!-- ===== Recipients ===== -->
+  <section class="card">
+    <h2>2 · Recipients</h2>
+    <label class="field"><span>Paste addresses: one per line, <code>Name &lt;email&gt;</code>, <code>email, Name</code>, or CSV with an email column</span>
+      <textarea id="r-text" rows="5" placeholder="Jane Doe <jane.doe@acme.com>&#10;raj.kumar@acme.com&#10;sam@acme.com, Sam Lee"></textarea>
+    </label>
+    <div class="row-wrap">
+      <button type="button" id="r-parse" class="primary">Check list</button>
+      <label class="inline">or upload <input type="file" id="r-file" accept=".csv,.txt,text/csv,text/plain"></label>
+    </div>
+    <div class="table-wrap">
+      <table id="r-table" hidden>
+        <thead><tr><th>Email</th><th>Name</th><th>Note</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ===== Preview ===== -->
+  <section class="card">
+    <div class="row-between">
+      <h2>3 · Preview and send</h2>
+      <button type="button" id="p-build">Preview mails</button>
+    </div>
+    <p class="muted small">Each mail goes to one person only (no Cc/Bcc). Edit any mail below before sending.</p>
+    <div id="p-list" class="mails"></div>
+    <div class="row-wrap" id="p-actions" hidden>
+      <span id="p-summary" class="muted"></span>
+      <span class="spacer"></span>
+      <button type="button" id="p-send" class="primary">Send all</button>
+    </div>
+  </section>
+
+  <!-- ===== History ===== -->
+  <section class="card">
+    <div class="row-between">
+      <h2>Sent mails <span id="h-count" class="muted"></span></h2>
+      <label class="inline small"><input type="checkbox" id="h-all"> All applications</label>
+    </div>
+    <div class="table-wrap">
+      <table id="h-table">
+        <thead><tr><th>To</th><th>Subject</th><th>Status</th><th>Sent</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<div id="toasts" class="toasts" aria-live="polite"></div>
+<script src="{{ url_for('static', path='common.js') }}"></script>
+<script src="{{ url_for('static', path='outreach.js') }}"></script>
+</body>
+</html>

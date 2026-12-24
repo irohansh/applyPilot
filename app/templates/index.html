@@ -17,6 +17,7 @@
     <button type="button" data-view="table" class="active">Table</button>
     <button type="button" data-view="board">Board</button>
   </div>
+  <a class="nav-link" href="/outreach">Referrals</a>
   <button type="button" id="export-btn">Export CSV</button>
   <button type="button" id="add-btn" class="primary">+ Add</button>
 </header>
@@ -174,6 +175,7 @@
 </dialog>
 
 <script>window.STATUSES = {{ statuses | list | tojson }};</script>
+<script src="{{ url_for('static', path='common.js') }}"></script>
 <script src="{{ url_for('static', path='app.js') }}"></script>
 </body>
 </html>

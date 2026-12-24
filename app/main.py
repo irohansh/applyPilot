@@ -8,8 +8,9 @@ import itertools
 import os
 import re
 import tempfile
+import threading
 from contextlib import asynccontextmanager
-from datetime import date
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Iterator, Literal
 from urllib.parse import urlsplit
@@ -25,6 +26,9 @@ from .config import Settings, load_settings
 from .db import STATUSES, Database, DatabaseError
 from .jobs import clean_http_url, parse_job_url
 from .filler.worker import BrowserWorker, Busy, Job
+from . import outreach as ot
+from .gmail import Gmail, GmailError
+from .sender import Sender, start_of_today
 from .run_state import RunState
 
 HERE = Path(__file__).resolve().parent
@@ -84,6 +88,47 @@ class RunStartIn(RunCheckIn):
     force: bool = False   # start even though it looks like a duplicate
 
 
+class TemplateIn(BaseModel):
+    name: str = Field(..., min_length=1, max_length=200)
+    subject: str = Field("", max_length=300, pattern=r"^[^\r\n]*$")
+    body: str = Field("", max_length=20_000)
+
+
+class ParseIn(BaseModel):
+    text: str = Field(..., max_length=200_000)
+
+
+class RecipientIn(BaseModel):
+    email: str = Field(..., max_length=320)
+    name: str = Field("", max_length=200)
+
+
+class PreviewIn(BaseModel):
+    application_id: UUID | None = None
+    subject: str = Field(..., max_length=300)
+    body: str = Field(..., max_length=20_000)
+    recipients: list[RecipientIn] = Field(..., max_length=ot.MAX_RECIPIENTS)
+
+
+class MailIn(BaseModel):
+    id: UUID                      # from the browser, so a retried Send can't double-send
+    email: str = Field(..., max_length=320)
+    name: str = Field("", max_length=200)
+    subject: str = Field(..., max_length=300)
+    body: str = Field(..., max_length=20_000)
+
+
+class SendIn(BaseModel):
+    application_id: UUID | None = None
+    resume: str = Field("", max_length=300)
+    mails: list[MailIn] = Field(..., min_length=1, max_length=ot.MAX_RECIPIENTS)
+    confirm_repeat: list[str] = Field(default_factory=list, max_length=ot.MAX_RECIPIENTS)
+
+
+class OutreachPatch(BaseModel):
+    status: Literal["replied", "sent", "queued", "cancelled"]
+
+
 class RunContinueIn(BaseModel):
     answers: dict[str, str | list[str]] = Field(default_factory=dict, max_length=200)
     remember: list[str] = Field(default_factory=list, max_length=200)
@@ -96,9 +141,13 @@ def _csv_cell(v) -> str:
 
 
 def create_app(settings: Settings | None = None, *, db: Database | None = None,
-               extra_hosts: set[str] = frozenset(), worker=None) -> FastAPI:
+               extra_hosts: set[str] = frozenset(), worker=None, gmail=None, sender=None) -> FastAPI:
     settings = settings or load_settings()
     db = db or Database(settings.supabase_url, settings.supabase_key)
+    gmail = gmail or Gmail(settings.gmail_client_id, settings.gmail_client_secret, settings.gmail_token_path)
+    sender = sender or Sender(db, gmail, settings.resumes_dir, daily_limit=settings.outreach_daily_limit,
+                              delay_seconds=settings.outreach_delay_seconds)
+    connect_state = {"running": False, "error": ""}
     run = worker.run if worker is not None else RunState()
     worker = worker or BrowserWorker(settings, db, run)
     allowed_hosts = LOCAL_HOSTS | set(extra_hosts)
@@ -107,11 +156,14 @@ def create_app(settings: Settings | None = None, *, db: Database | None = None,
     async def lifespan(app):
         yield
         worker.shutdown()
+        sender.stop()
 
     app = FastAPI(title="ApplyPilot", docs_url="/api/docs", redoc_url=None, lifespan=lifespan)
     app.state.db = db
     app.state.run = run
     app.state.worker = worker
+    app.state.gmail = gmail
+    app.state.sender = sender
     app.state.settings = settings
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
@@ -249,6 +301,187 @@ def create_app(settings: Settings | None = None, *, db: Database | None = None,
         name = f"applications-{date.today().isoformat()}.csv"
         return StreamingResponse(generate(), media_type="text/csv; charset=utf-8",
                                  headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+    # ---- referral outreach ------------------------------------------------------------
+
+    @app.get("/outreach")
+    def outreach_page(request: Request):
+        return templates.TemplateResponse(request, "outreach.html", {
+            "resumes": list_resumes(), "placeholders": ot.PLACEHOLDERS})
+
+    @app.get("/api/gmail/status")
+    def gmail_status():
+        out = {"configured": gmail.configured, "connected": gmail.connected,
+               "connecting": connect_state["running"], "connect_error": connect_state["error"],
+               "daily_limit": settings.outreach_daily_limit, "delay_seconds": settings.outreach_delay_seconds,
+               "sender": sender.snapshot()}
+        try:
+            out["sent_today"] = sender.sent_today()
+            out["queued"] = len(db.list_outreach(statuses=["queued"]))
+            out["db_ready"] = True
+        except DatabaseError as e:
+            out.update(sent_today=None, queued=None, db_ready=False, db_error=e.message)
+        return out
+
+    @app.post("/api/gmail/connect", status_code=202)
+    def gmail_connect():
+        if not gmail.configured:
+            raise HTTPException(400, "Set GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET in .env, then restart.")
+        if connect_state["running"]:
+            return {"ok": True}
+
+        def flow():
+            connect_state.update(running=True, error="")
+            try:
+                gmail.connect()
+            except GmailError as e:
+                connect_state["error"] = e.message
+            except Exception as e:     # browser closed, timeout, ...
+                connect_state["error"] = f"Connecting failed ({type(e).__name__})"
+            finally:
+                connect_state["running"] = False
+        threading.Thread(target=flow, name="gmail-connect", daemon=True).start()
+        return {"ok": True}
+
+    @app.post("/api/gmail/disconnect")
+    def gmail_disconnect():
+        if sender.running:
+            raise HTTPException(409, "Stop sending first.")
+        gmail.disconnect()
+        return {"ok": True}
+
+    @app.get("/api/templates")
+    def list_templates():
+        return db.list_templates()
+
+    @app.post("/api/templates", status_code=201)
+    def create_template(body: TemplateIn):
+        return db.save_template(body.model_dump())
+
+    @app.put("/api/templates/{template_id}")
+    def update_template(template_id: UUID, body: TemplateIn):
+        return db.save_template(body.model_dump(), template_id=str(template_id))
+
+    @app.delete("/api/templates/{template_id}", status_code=204)
+    def delete_template(template_id: UUID):
+        if not db.delete_template(str(template_id)):
+            raise HTTPException(404, "Template not found")
+
+    def previous_by_email(emails: list[str]) -> dict[str, list[dict]]:
+        out: dict[str, list[dict]] = {}
+        for row in db.previous_contacts(emails):
+            out.setdefault(row["email"], []).append(row)
+        return out
+
+    @app.post("/api/outreach/parse")
+    def parse_recipients(body: ParseIn):
+        recips = ot.parse_recipients(body.text)
+        if len([r for r in recips if r.valid and not r.duplicate]) > ot.MAX_RECIPIENTS:
+            raise HTTPException(422, f"At most {ot.MAX_RECIPIENTS} recipients at a time")
+        good = [r.email for r in recips if r.valid and not r.duplicate]
+        return {"recipients": [r.to_dict() for r in recips], "previous": previous_by_email(good)}
+
+    def application_or_404(app_id: UUID | None) -> dict | None:
+        if app_id is None:
+            return None
+        a = db.get(str(app_id))
+        if a is None:
+            raise HTTPException(404, "Application not found")
+        return a
+
+    @app.post("/api/outreach/preview")
+    def preview(body: PreviewIn):
+        a = application_or_404(body.application_id)
+        prev = previous_by_email([r.email.strip().lower() for r in body.recipients])
+        mails = []
+        for r in body.recipients:
+            email = r.email.strip().lower()
+            ctx = ot.context(a, r.name)
+            subject, text = ot.render(body.subject, ctx), ot.render(body.body, ctx)
+            probs = ([] if ot.valid_email(email) else ["Not a valid email address"]) + ot.problems(subject, text)
+            mails.append({"email": email, "name": r.name, "subject": subject, "body": text,
+                          "problems": probs, "previous": prev.get(email, [])})
+        return {"mails": mails}
+
+    @app.post("/api/outreach/send", status_code=202)
+    def send(body: SendIn):
+        if not gmail.connected:
+            raise HTTPException(409, "Connect Gmail first.")
+        db.outreach_health()
+        a = application_or_404(body.application_id)
+        if body.resume and body.resume not in {r["name"] for r in list_resumes()}:
+            raise HTTPException(400, "Unknown resume; upload it first")
+        seen, bad = set(), []
+        for m in body.mails:
+            email = m.email.strip().lower()
+            probs = ([] if ot.valid_email(email) else ["not a valid address"]) + ot.problems(m.subject, m.body)
+            if email in seen:
+                probs.append("listed twice")
+            seen.add(email)
+            if probs:
+                bad.append(f"{email}: {'; '.join(probs)}")
+        if bad:
+            raise HTTPException(422, "Fix these first: " + " | ".join(bad[:5]))
+        prev = previous_by_email(sorted(seen))
+        unconfirmed = sorted(set(prev) - {e.strip().lower() for e in body.confirm_repeat})
+        if unconfirmed:
+            return JSONResponse(status_code=409, content={
+                "detail": "You've mailed some of these people before.", "kind": "repeat",
+                "previous": {e: prev[e] for e in unconfirmed}})
+        used = db.count_sent_since(start_of_today())
+        left = settings.outreach_daily_limit - used
+        if len(body.mails) > left:
+            raise HTTPException(409, f"Daily limit is {settings.outreach_daily_limit}: "
+                                     f"{max(left, 0)} left today, you're sending {len(body.mails)}.")
+        rows = db.add_outreach([{
+            "id": str(m.id), "application_id": a["id"] if a else None, "email": m.email, "name": m.name,
+            "subject": m.subject, "body": m.body, "resume": body.resume, "status": "queued"} for m in body.mails])
+        sender.start()
+        return {"queued": len(rows), "delay_seconds": settings.outreach_delay_seconds}
+
+    @app.get("/api/outreach")
+    def list_outreach(application_id: UUID | None = None):
+        return db.list_outreach(application_id=str(application_id) if application_id else None)
+
+    @app.patch("/api/outreach/{outreach_id}")
+    def patch_outreach(outreach_id: UUID, body: OutreachPatch):
+        cur = db.get_outreach(str(outreach_id))
+        if cur is None:
+            raise HTTPException(404, "Mail not found")
+        allowed = {"sent": {"replied"}, "replied": {"sent"}, "failed": {"queued"}, "queued": {"cancelled"},
+                   "cancelled": {"queued"}}
+        if body.status not in allowed.get(cur["status"], set()):
+            raise HTTPException(409, f"Can't change a {cur['status']} mail to {body.status}.")
+        changes = {"status": body.status}
+        if body.status == "replied":
+            changes["replied_at"] = datetime.now(timezone.utc).isoformat()
+        elif cur["status"] == "replied":
+            changes["replied_at"] = None
+        if body.status == "queued":
+            changes["error"] = ""
+        return db.update_outreach(str(outreach_id), changes)
+
+    @app.post("/api/outreach/resume", status_code=202)
+    def resume_sending():
+        if not gmail.connected:
+            raise HTTPException(409, "Connect Gmail first.")
+        sender.start()
+        return sender.snapshot()
+
+    @app.post("/api/outreach/stop")
+    def stop_sending():
+        sender.stop()
+        return {"ok": True}
+
+    @app.post("/api/outreach/cancel-queued")
+    def cancel_queued():
+        sender.stop()
+        sender.join(timeout=5)
+        n = 0
+        for row in db.list_outreach(statuses=["queued"]):
+            db.update_outreach(row["id"], {"status": "cancelled"})
+            n += 1
+        return {"cancelled": n}
 
     # ---- resumes & run ----------------------------------------------------------------
 
