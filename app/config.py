@@ -27,6 +27,11 @@ class Settings:
     effort: str = "medium"
     browser_profile_dir: Path = ROOT / "data" / "browser-profile"
     headless: bool = False
+    gmail_client_id: str = ""
+    gmail_client_secret: str = field(default="", repr=False)
+    gmail_token_path: Path = ROOT / "data" / "gmail_token.json"
+    outreach_daily_limit: int = 20
+    outreach_delay_seconds: float = 45.0
 
 
 def load_settings() -> Settings:
@@ -42,7 +47,18 @@ def load_settings() -> Settings:
         model=os.getenv("APPLYPILOT_MODEL", "").strip() or DEFAULT_MODEL,
         effort=_effort(os.getenv("APPLYPILOT_EFFORT", "")),
         headless=os.getenv("APPLYPILOT_HEADLESS", "").strip().lower() in ("1", "true", "yes"),
+        gmail_client_id=os.getenv("GMAIL_CLIENT_ID", "").strip(),
+        gmail_client_secret=os.getenv("GMAIL_CLIENT_SECRET", "").strip(),
+        outreach_daily_limit=_int(os.getenv("OUTREACH_DAILY_LIMIT"), 20, 1, 500),
+        outreach_delay_seconds=float(_int(os.getenv("OUTREACH_DELAY_SECONDS"), 45, 5, 3600)),
     )
+
+
+def _int(raw: str | None, default: int, lo: int, hi: int) -> int:
+    try:
+        return min(max(int(str(raw).strip()), lo), hi)
+    except (TypeError, ValueError):
+        return default
 
 
 def _effort(raw: str) -> str:

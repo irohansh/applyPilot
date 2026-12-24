@@ -6,6 +6,9 @@ python-dotenv==1.2.4
 supabase==2.34.3
 anthropic==2.25.0
 pypdf==7.4.2
+google-auth==2.63.7
+google-auth-oauthlib==1.6.0
+requests==2.34.2
 
 # dev / test (database tests also need podman for a throwaway Postgres + PostgREST)
 pytest==9.2.0
