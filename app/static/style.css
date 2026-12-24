@@ -142,6 +142,7 @@ th button.sort[data-dir="desc"]::after { content: " ▼"; font-size: 9px; }
 td a { color: var(--accent); text-decoration: none; }
 td a:hover, .board-card a:hover { text-decoration: underline; }
 td.actions { white-space: nowrap; text-align: right; }
+td.actions a.link { margin-right: 8px; font-size: 13px; }
 td.notes-cell { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .empty { text-align: center; padding: 20px; }
 .status-select { padding: 3px 6px; font-size: 13px; }

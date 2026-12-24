@@ -122,6 +122,11 @@ function editButton(a) {
   return b;
 }
 
+function referralLink(a) {
+  return el("a", { className: "link small", href: `/outreach?application=${encodeURIComponent(a.id)}`,
+                   textContent: "Referrals", title: "Ask for referrals for this application" });
+}
+
 function tableRow(a) {
   const firstLine = (a.notes || "").split("\n")[0];
   return el("tr", {},
@@ -132,7 +137,7 @@ function tableRow(a) {
     el("td", {}, followBadge(a)),
     el("td", { className: "notes-cell", textContent: firstLine, title: a.notes || "" }),
     el("td", { className: "small", textContent: a.resume }),
-    el("td", { className: "actions" }, editButton(a)),
+    el("td", { className: "actions" }, referralLink(a), editButton(a)),
   );
 }
 
