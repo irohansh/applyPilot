@@ -1,0 +1,6 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Workday</title></head><body>
+<h2 data-automation-id="pageHeaderText">Autofill with Resume</h2>
+<div data-automation-id="file-upload-drop-zone"><p>Upload either DOC, DOCX, HTML, PDF, or TXT file types (5MB max)</p>
+<label for="up">Select file</label><input id="up" type="file" data-automation-id="file-upload-input-ref" style="position:absolute;width:1px;height:1px;opacity:0.01"></div>
+<button type="button" data-automation-id="pageFooterNextButton" onclick="if (document.getElementById('up').files.length) go('wd_info.html')">Continue</button>
+<script src="wd.js"></script></body></html>

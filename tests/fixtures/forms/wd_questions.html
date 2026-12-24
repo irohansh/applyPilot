@@ -1,0 +1,21 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Workday</title></head><body>
+<h2 data-automation-id="pageHeaderText">Application Questions</h2>
+<div data-automation-id="formField-q1"><label for="auth">Are you legally authorized to work in the country in which this job is located?<abbr title="required">*</abbr></label>
+  <button id="auth" type="button" aria-haspopup="listbox">Select One</button></div>
+<div data-automation-id="formField-q2"><label for="spon">Will you now or in the future require sponsorship for employment?<abbr title="required">*</abbr></label>
+  <button id="spon" type="button" aria-haspopup="listbox">Select One</button></div>
+<div data-automation-id="formField-q3"><label for="grad-m">Expected Graduation Date<abbr title="required">*</abbr></label>
+  <div data-automation-id="dateInputWrapper" role="group">
+    <input id="grad-m" data-automation-id="dateSectionMonth-input" aria-label="Month" placeholder="MM" maxlength="2" size="2">
+    <input id="grad-y" data-automation-id="dateSectionYear-input" aria-label="Year" placeholder="YYYY" maxlength="4" size="4">
+  </div></div>
+<button type="button" data-automation-id="pageFooterNextButton" onclick="go('wd_disclosures.html')">Save and Continue</button>
+<script src="wd.js"></script>
+<script>
+  wdDropdown(document.getElementById("auth"), ["Yes", "No"]);
+  wdDropdown(document.getElementById("spon"), ["Yes", "No"]);
+  wdDate(document.querySelector("[data-automation-id=dateInputWrapper]"));
+  window.addEventListener("beforeunload", () => sessionStorage.setItem("wdq", JSON.stringify({
+    auth: document.getElementById("auth").textContent, spon: document.getElementById("spon").textContent,
+    m: document.getElementById("grad-m").value, y: document.getElementById("grad-y").value })));
+</script></body></html>

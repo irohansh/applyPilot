@@ -1,0 +1,24 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Workday</title></head><body>
+<h2 data-automation-id="pageHeaderText">My Information</h2>
+<div data-automation-id="formField-source"><label for="hear">How Did You Hear About Us?<abbr title="required">*</abbr></label>
+  <button id="hear" type="button" aria-haspopup="listbox">Select One</button></div>
+<div data-automation-id="formField-country"><label for="country">Country<abbr title="required">*</abbr></label>
+  <button id="country" type="button" aria-haspopup="listbox">United States of America</button></div>
+<div data-automation-id="formField-legalNameSection_firstName"><label for="fn">First Name<abbr title="required">*</abbr></label><input id="fn" type="text"></div>
+<div data-automation-id="formField-legalNameSection_lastName"><label for="ln">Last Name<abbr title="required">*</abbr></label><input id="ln" type="text"></div>
+<div data-automation-id="formField-addressSection_city"><label for="city">City<abbr title="required">*</abbr></label><input id="city" type="text"></div>
+<div data-automation-id="formField-addressSection_region"><label for="state">State<abbr title="required">*</abbr></label>
+  <button id="state" type="button" aria-haspopup="listbox">Select One</button></div>
+<div data-automation-id="formField-addressSection_postalCode"><label for="zip">Postal Code<abbr title="required">*</abbr></label><input id="zip" type="text"></div>
+<div data-automation-id="formField-phoneType"><label for="ptype">Phone Device Type<abbr title="required">*</abbr></label>
+  <button id="ptype" type="button" aria-haspopup="listbox">Select One</button></div>
+<div data-automation-id="formField-phoneNumber"><label for="phone">Phone Number<abbr title="required">*</abbr></label><input id="phone" type="text"></div>
+<button type="button" data-automation-id="pageFooterBackButton" onclick="history.back()">Back</button>
+<button type="button" data-automation-id="pageFooterNextButton" onclick="go('wd_questions.html')">Save and Continue</button>
+<script src="wd.js"></script>
+<script>
+  wdDropdown(document.getElementById("hear"), ["LinkedIn", "Job Board", "Referral"]);
+  wdDropdown(document.getElementById("country"), ["United States of America", "India", "Indonesia"]);
+  wdDropdown(document.getElementById("state"), ["Haryana", "Karnataka", "Tamil Nadu"]);
+  wdDropdown(document.getElementById("ptype"), ["Mobile", "Landline"]);
+</script></body></html>

@@ -48,11 +48,12 @@ class FakeAnswerer:
             out.append(LlmAnswer(id=f["id"], topic=topic, answer=answer, choices=choices, evidence=evidence))
         return out
 
-    def general(self, fields, profile, resume):
+    def general(self, fields, profile, resume, job_page=None):
         self.calls.append(("general", fields, profile, resume))
+        self.job_page = job_page
         return self._answer(self.general_table, fields)
 
-    def restricted(self, fields, answers):
+    def restricted(self, fields, answers, job_page=None):
         self.calls.append(("restricted", fields, answers, None))
         return self._answer(self.restricted_table, fields)
 
@@ -365,3 +366,75 @@ def test_stop_and_mark_applied(site, make_worker):
     w.applied("Saved as Applied. Follow-up on 2027-01-01.")
     snap = wait_phase(w, "applied")
     assert "2027-01-01" in snap["pause_reason"]
+
+
+# ---- Workday-style ---------------------------------------------------------------------
+
+def test_workday_multi_page_flow(site, make_worker):
+    ans = FakeAnswerer(
+        general={"Hear About Us": ("other", "LinkedIn", "LinkedIn", []),
+                 "Graduation Date": ("other", "2027-07", "graduating 2027", []),
+                 "Phone Device Type": ("other", "", "", [])},
+        restricted={"legally authorized": ("work_authorization", "Yes", "Yes, Indian citizen", []),
+                    "sponsorship": ("sponsorship", "No", "No", [])})
+    w = make_worker(ans)
+    start(w, f"{site}/wd_job.html")
+
+    # Apply → "Autofill with Resume" → sign-in page: that's yours.
+    snap = wait_phase(w, "paused")
+    assert "log in" in snap["pause_reason"]
+    w.call_in_browser(lambda p: (p.fill("#em", "t@example.com"), p.fill("#pw", "pw"), p.click("button:has-text('Sign In')"),
+                                 p.wait_for_url("**/wd_upload.html")))
+    w.cont()
+
+    # Upload page → My Information: only Phone Device Type is unknown.
+    snap = wait_phase(w, "paused", after=snap)
+    kinds = {a["label"]: a["kind"] for a in snap["attention"]}
+    assert kinds == {"Phone Device Type": "question", "Postal Code": "question"}   # not in this profile
+    v = w.call_in_browser(lambda p: p.evaluate("""() => ({hear: hear.textContent, country: country.textContent,
+        fn: fn.value, ln: ln.value, city: city.value, state: state.textContent, zip: zip.value, phone: phone.value,
+        url: location.pathname})"""))
+    assert v == {"hear": "LinkedIn", "country": "India", "fn": "Test", "ln": "User", "city": "Gurugram",
+                 "state": "Haryana", "zip": "", "phone": "+91 90000 00000", "url": "/wd_info.html"}
+    msgs = " ".join(e["message"] for e in snap["events"])
+    assert "Filled “Select file” = cv.pdf" in msgs                     # resume uploaded on the autofill page
+    assert "was preset to United States of America" in msgs
+    assert ans.job_page["title"] == "Intern - Data Analytics"
+    ptype = next(a for a in snap["attention"] if a["label"] == "Phone Device Type")
+    assert ptype["options"] == ["Mobile", "Landline"] and ptype["answerable"]
+
+
+def test_workday_questions_disclosures_review(site, make_worker, env):
+    settings, _ = env
+    settings.profile_path.write_text(json.dumps(dict(PROFILE, location=dict(PROFILE["location"], postal_code="122001"),
+                                                     phone_device_type="Mobile")))
+    ans = FakeAnswerer(
+        general={"Hear About Us": ("other", "LinkedIn", "LinkedIn", []),
+                 "Graduation Date": ("other", "2027-07", "graduating 2027", []),
+                 "Phone Device Type": ("other", "Mobile", "Mobile", [])},
+        restricted={"legally authorized": ("work_authorization", "Yes", "Yes, Indian citizen", []),
+                    "sponsorship": ("sponsorship", "No", "No", [])})
+    w = make_worker(ans)
+    start(w, f"{site}/wd_upload.html")
+
+    # Upload → My Information → Application Questions → Voluntary Disclosures (pause)
+    snap = wait_phase(w, "paused")
+    kinds = {a["label"]: (a["kind"], a["required"]) for a in snap["attention"]}
+    assert kinds == {
+        "Please select the veteran status which most accurately describes your status": ("sensitive", True),
+        "I have read and consent to the terms and conditions": ("consent", True)}
+    q = w.call_in_browser(lambda p: p.evaluate("JSON.parse(sessionStorage.getItem('wdq'))"))
+    assert q == {"auth": "Yes", "spon": "No", "m": "07", "y": "2027"}
+    assert w.call_in_browser(lambda p: p.evaluate("gender.textContent")) == "Select One"   # sensitive: blank
+    msgs = " ".join(e["message"] for e in snap["events"])
+    assert "Clicking “Save and Continue”" in msgs and "Page 4" in msgs
+
+    # You answer the sensitive one and the terms in the browser → Review: stops at Submit.
+    w.call_in_browser(lambda p: (p.click("#vet"), p.click("li[role=option] >> text=I do not wish to self-identify"),
+                                 p.check("#terms")))
+    w.cont()
+    wait_phase(w, "review", after=snap)
+    assert w.call_in_browser(lambda p: p.evaluate("location.pathname")) == "/wd_review.html"
+    assert w.call_in_browser(lambda p: p.evaluate("window.__submitted")) is False
+    w.call_in_browser(lambda p: p.click("button:has-text('Submit')"))
+    wait_phase(w, "applied")

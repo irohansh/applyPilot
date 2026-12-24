@@ -1,0 +1,14 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Workday</title></head><body>
+<h2 data-automation-id="pageHeaderText">Voluntary Disclosures</h2>
+<div data-automation-id="formField-gender"><label for="gender">Gender</label>
+  <button id="gender" type="button" aria-haspopup="listbox">Select One</button></div>
+<div data-automation-id="formField-veteran"><label for="vet">Please select the veteran status which most accurately describes your status<abbr title="required">*</abbr></label>
+  <button id="vet" type="button" aria-haspopup="listbox">Select One</button></div>
+<div data-automation-id="formField-terms"><input type="checkbox" id="terms" aria-required="true">
+  <label for="terms">I have read and consent to the terms and conditions<abbr title="required">*</abbr></label></div>
+<button type="button" data-automation-id="pageFooterNextButton" onclick="go('wd_review.html')">Save and Continue</button>
+<script src="wd.js"></script>
+<script>
+  wdDropdown(document.getElementById("gender"), ["Male", "Female", "I do not wish to answer"]);
+  wdDropdown(document.getElementById("vet"), ["I am not a veteran", "I do not wish to self-identify"]);
+</script></body></html>
