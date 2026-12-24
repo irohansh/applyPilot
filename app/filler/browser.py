@@ -20,6 +20,9 @@ SUBMIT_RX = re.compile(r"\b(submit|send( my)? application|apply( now)?|finish|co
 NEXT_RX = re.compile(r"^(next|continue|save (and|&) continue|proceed|next step|next page)\b", re.I)
 APPLY_RX = re.compile(r"^(apply( now| here| online| for this (job|position|role|opportunity))?|"
                       r"i'?m interested|start (your |my )?application)$", re.I)
+# Workday's "how do you want to apply" dialog, in order of preference.
+ENTRY_RX = [re.compile(r"^autofill with resume$", re.I), re.compile(r"^apply manually$", re.I),
+            re.compile(r"^use my last application$", re.I)]
 CONFIRM_TEXT = re.compile(r"(thank(s| you) for (applying|your application|submitting)|"
                           r"application (has been |was )?(received|submitted)|"
                           r"we('ve| have) received your application|successfully (applied|submitted))", re.I)
@@ -78,6 +81,8 @@ def scan(page: Page) -> Scan:
         out.captcha |= r["captcha"]
         texts.append(r["text"])
     out.text = "\n".join(texts)
+    if re.match(r"\s*just a moment", out.title, re.I) or re.search(r"verify you are human|attention required", out.title, re.I):
+        out.captcha = True     # Cloudflare-style human check
     return out
 
 
@@ -118,6 +123,10 @@ def classify_buttons(sc: Scan) -> Nav:
 
 def find_apply(sc: Scan) -> Button | None:
     """An Apply link/button outside any form (opening the application, not sending it)."""
+    for rx in ENTRY_RX:
+        entry = [b for b in sc.buttons if not b.disabled and rx.match(b.text.strip())]
+        if entry:
+            return entry[0]
     cands = [b for b in sc.buttons if not b.in_form and not b.disabled and APPLY_RX.match(b.text.strip())]
     links = [b for b in cands if b.tag == "a" and b.href]
     return (links or cands or [None])[0]
@@ -153,6 +162,15 @@ def fill(page: Page, sc: Scan, f: Field, value, *, hints: list[str] | None = Non
             el.select_option(label=value if isinstance(value, list) else str(value), timeout=6000)
         elif f.kind == "combobox":
             return _fill_combo(page, sc, f, str(value), hints or [])
+        elif f.kind == "dropdown":
+            return _fill_dropdown(page, sc, f, str(value))
+        elif f.kind == "date":
+            digits = date_digits(str(value), f.parts)
+            if not digits:
+                return False
+            el.click(timeout=4000)
+            page.keyboard.type(digits, delay=40)
+            page.keyboard.press("Tab")
         elif f.kind == "radio":
             return _check(sc, f, [str(value)])
         elif f.kind == "checkboxes":
@@ -162,6 +180,61 @@ def fill(page: Page, sc: Scan, f: Field, value, *, hints: list[str] | None = Non
         return True
     except PwError:
         return False
+
+
+def date_digits(value: str, parts: list[str]) -> str | None:
+    """'2027-07-15' / '07/15/2027' / 'July 2027' -> digits in the picker's order."""
+    months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+    v = value.strip().lower()
+    y = m = d = None
+    if mt := re.fullmatch(r"(\d{4})-(\d{1,2})(?:-(\d{1,2}))?", v):
+        y, m, d = mt.group(1), mt.group(2), mt.group(3)
+    elif mt := re.fullmatch(r"(\d{1,2})/(?:(\d{1,2})/)?(\d{4})", v):
+        m, d, y = mt.group(1), mt.group(2), mt.group(3)
+    elif mt := re.fullmatch(r"([a-z]{3})[a-z]*\.? (?:(\d{1,2}),? )?(\d{4})", v):
+        if mt.group(1) in months:
+            m, d, y = str(months.index(mt.group(1)) + 1), mt.group(2), mt.group(3)
+    if not (y and m) or not 1 <= int(m) <= 12:
+        return None
+    vals = {"MM": f"{int(m):02d}", "DD": f"{int(d):02d}" if d else None, "YYYY": y}
+    out = [vals.get(p) for p in parts or ["MM", "DD", "YYYY"]]
+    return None if any(x is None for x in out) else "".join(out)
+
+
+def _fill_dropdown(page: Page, sc: Scan, f: Field, value: str) -> bool:
+    el = _loc(sc, f.fid)
+    fr = sc.frame_of[f.fid]
+    for _ in range(2):
+        el.click(timeout=4000)
+        opts = _stable_options(page, el, f.fid)
+        m = best_option(value, opts)
+        if m is not None:
+            try:
+                fr.locator(f'[data-ap-combo-opt="{f.fid}:{opts.index(m)}"]').first.click(timeout=3000)
+                page.wait_for_timeout(250)
+                return norm(el.inner_text()) == norm(m) or norm(m) in norm(el.inner_text())
+            except PwError:
+                pass
+        try:
+            page.keyboard.press("Escape")
+        except PwError:
+            pass
+    return False
+
+
+def read_options(page: Page, sc: Scan, f: Field) -> list[str]:
+    """Options of a combobox or drop-down button, read by opening it."""
+    if f.kind == "combobox":
+        return read_combo_options(page, sc, f)
+    el = _loc(sc, f.fid)
+    try:
+        el.click(timeout=4000)
+        opts = _stable_options(page, el, f.fid)
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(150)
+        return opts
+    except PwError:
+        return []
 
 
 def _check(sc: Scan, f: Field, values: list[str]) -> bool:

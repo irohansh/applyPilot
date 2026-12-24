@@ -88,8 +88,21 @@ SCAN = r"""
     let c = el;
     for (let i = 0; i < 5 && c; i++) {
       c = c.parentElement;
-      const v = c && c.querySelector('[class*="single-value"], [class*="singleValue"], [class*="multi-value__label"]');
+      const v = c && c.querySelector('[class*="single-value"], [class*="singleValue"], [class*="multi-value__label"], [data-automation-id="selectedItem"]');
       if (v) return norm(v.innerText);
+    }
+    return '';
+  }
+
+  const HEAD = 'h1, h2, h3, h4, [role="heading"], [data-automation-id$="panelSetTitle"], [data-automation-id="pageHeaderText"]';
+  function sectionOf(el) {
+    let c = el;
+    for (let i = 0; i < 8 && c; i++) {
+      c = c.parentElement;
+      if (!c) break;
+      const hs = [...c.querySelectorAll(HEAD)].filter((h) => !h.contains(el) &&
+        (h.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
+      if (hs.length) return clip(hs[hs.length - 1].innerText, 80);
     }
     return '';
   }
@@ -97,10 +110,44 @@ SCAN = r"""
   const fields = [];
   const groups = new Map();   // radio/checkbox name -> field
 
+  // Workday-style date pickers: MM / DD / YYYY section inputs as one field.
+  const PART = { dateSectionMonth: 'MM', dateSectionDay: 'DD', dateSectionYear: 'YYYY' };
+  for (const w of document.querySelectorAll('[data-automation-id="dateInputWrapper"]')) {
+    const secs = [...w.querySelectorAll('input[data-automation-id^="dateSection"]')];
+    if (!secs.length || !visible(w) || ariaHidden(w)) continue;
+    secs.forEach((e) => { e.dataset.apSkip = '1'; });
+    const first = secs[0];
+    let raw = ownLabel(first);
+    if (!raw || /^(month|day|year)$/i.test(raw)) raw = containerLabel(w) || groupLabel(first) || raw;
+    const parts = secs.map((e) => PART[(e.getAttribute('data-automation-id') || '').replace(/-input$/, '')] || '');
+    const vals = secs.map((e) => (e.value || '').trim());
+    fields.push({ fid: fid(first), kind: 'date', label: cleanLabel(raw), required: isRequired(first, raw),
+                  options: [], value: vals.every((v) => v && !/^(mm|dd|yyyy)$/i.test(v)) ? vals.join('/') : '',
+                  name: '', id: first.id || '', autocomplete: '', input_type: 'date', hint: hint(first),
+                  max_length: 0, parts });
+  }
+
+  // Workday-style drop-downs: a button that opens a listbox.
+  for (const b of document.querySelectorAll('button[aria-haspopup="listbox"]')) {
+    if (!visible(b) || ariaHidden(b) || b.disabled) continue;
+    const cur = norm(b.innerText);
+    let raw = '';
+    if (b.id) { const l = document.querySelector(`label[for="${CSS.escape(b.id)}"]`); if (l) raw = norm(l.innerText); }
+    if (!raw) raw = idsText(b.getAttribute('aria-labelledby'));
+    const aria = norm(b.getAttribute('aria-label'));
+    if (!raw && aria) raw = aria.replace(cur, '').replace(/\b(select one|required)\b/gi, '').trim();
+    if (!raw) raw = containerLabel(b);
+    const empty = !cur || /^(select one|select|choose one|choose|please select|-+)$/i.test(cur);
+    fields.push({ fid: fid(b), kind: 'dropdown', label: cleanLabel(raw),
+                  required: b.getAttribute('aria-required') === 'true' || /\brequired\b/i.test(aria) || REQ_MARK.test(raw),
+                  options: [], value: empty ? '' : cur, name: b.name || '', id: b.id || '', autocomplete: '',
+                  input_type: 'button', hint: hint(b), max_length: 0 });
+  }
+
   for (const el of document.querySelectorAll('input, select, textarea')) {
     const type = (el.getAttribute('type') || el.tagName).toLowerCase();
     if (['hidden', 'submit', 'button', 'reset', 'image', 'password'].includes(type)) continue;
-    if (el.disabled || SKIP_NAME.test(el.name || '') || SKIP_NAME.test(el.id || '')) continue;
+    if (el.disabled || el.dataset.apSkip || SKIP_NAME.test(el.name || '') || SKIP_NAME.test(el.id || '')) continue;
     if (ariaHidden(el)) continue;
     if (type === 'file') { if (!displayed(el)) continue; }
     else if (!visible(el) && !((type === 'radio' || type === 'checkbox') && el.closest('label') && visible(el.closest('label')))) continue;
@@ -147,7 +194,8 @@ SCAN = r"""
       kind = el.multiple ? 'multiselect' : 'select';
       options = [...el.options].filter((o) => o.value !== '' && !o.disabled).map((o) => norm(o.text));
       value = [...el.selectedOptions].filter((o) => o.value !== '').map((o) => norm(o.text)).join(', ');
-    } else if (el.getAttribute('role') === 'combobox' || el.getAttribute('aria-autocomplete') === 'list') {
+    } else if (el.getAttribute('role') === 'combobox' || el.getAttribute('aria-autocomplete') === 'list'
+               || el.getAttribute('data-automation-id') === 'searchBox') {
       kind = 'combobox';
       value = comboValue(el) || el.value || '';
     } else {
@@ -160,10 +208,15 @@ SCAN = r"""
                   input_type: type, hint: hint(el), max_length: el.maxLength > 0 ? el.maxLength : 0 });
   }
   for (const g of groups.values()) delete g._raw;
+  for (const f of fields) {
+    const e = document.querySelector(`[data-ap-fid="${f.fid}"]`);
+    f.section = e ? sectionOf(e) : '';
+    f.parts = f.parts || [];
+  }
 
   const buttons = [];
   for (const b of document.querySelectorAll('button, input[type="submit"], input[type="button"], a, [role="button"]')) {
-    if (!visible(b) || ariaHidden(b)) continue;
+    if (!visible(b) || ariaHidden(b) || b.getAttribute('aria-haspopup') === 'listbox') continue;
     const text = clip(b.innerText || b.value || b.getAttribute('aria-label') || '', 80);
     if (!text) continue;
     if (!b.dataset.apBtn) { window.__apBtn = (window.__apBtn || 0) + 1; b.dataset.apBtn = prefix + window.__apDoc + '_b' + window.__apBtn; }
@@ -184,10 +237,10 @@ SCAN = r"""
   for (const e of document.querySelectorAll('[aria-invalid="true"]')) {
     if (visible(e) || e.dataset.apFid) errors.push({ fid: e.dataset.apFid || '', text: '' });
   }
-  for (const e of document.querySelectorAll('[role="alert"], .error, .error-message, .field-error, [class*="helper-text--error"], [class*="error-text"], [class*="errorMessage"]')) {
+  for (const e of document.querySelectorAll('[role="alert"], .error, .error-message, .field-error, [class*="helper-text--error"], [class*="error-text"], [class*="errorMessage"], [data-automation-id="errorMessage"], [data-automation-id="inputAlert"]')) {
     const t = clip(e.innerText, 160);
     if (!t || !visible(e)) continue;
-    const owner = e.closest('.application-question, .field, .form-field, .form-group, fieldset, [class*="question"]');
+    const owner = e.closest('.application-question, .field, .form-field, .form-group, fieldset, [class*="question"], [data-automation-id^="formField"]');
     const f = owner && owner.querySelector('[data-ap-fid]');
     errors.push({ fid: f ? f.dataset.apFid : '', text: t });
   }
@@ -200,14 +253,21 @@ SCAN = r"""
 # Options of an open ARIA combobox (react-select etc.): the listbox it controls.
 COMBO_OPTIONS = r"""
 (el, token) => {
+  const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'; };
   const ids = (el.getAttribute('aria-controls') || el.getAttribute('aria-owns') || '').split(/\s+/).filter(Boolean);
   let lb = ids.map((i) => document.getElementById(i)).find(Boolean);
   if (!lb) {
     let c = el;
     for (let i = 0; i < 6 && c && !lb; i++) { c = c.parentElement; lb = c && c.querySelector('[role="listbox"]'); }
   }
+  if (!lb) {   // portals (Workday): the visible listbox that just opened
+    const all = [...document.querySelectorAll('[role="listbox"]')].filter(vis);
+    lb = all[all.length - 1];
+  }
   if (!lb) return [];
-  return [...lb.querySelectorAll('[role="option"]')].map((o, i) => {
+  let opts = [...lb.querySelectorAll('[role="option"]')];
+  if (!opts.length) opts = [...lb.querySelectorAll('[data-automation-id="promptOption"]')];
+  return opts.map((o, i) => {
     o.dataset.apComboOpt = token + ':' + i;
     return (o.innerText || '').replace(/\s+/g, ' ').trim();
   });

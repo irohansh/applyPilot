@@ -23,6 +23,8 @@ class Field:
     input_type: str = ""
     hint: str = ""
     max_length: int = 0
+    section: str = ""      # nearest heading above the field
+    parts: list[str] = field(default_factory=list)   # date pickers: ["MM", "DD", "YYYY"]
     frame: int = 0
 
     @property
@@ -31,7 +33,8 @@ class Field:
 
     @property
     def is_choice(self) -> bool:
-        return self.kind in ("select", "multiselect", "radio", "checkboxes") or (self.kind == "combobox" and bool(self.options))
+        return self.kind in ("select", "multiselect", "radio", "checkboxes", "dropdown") \
+            or (self.kind == "combobox" and bool(self.options))
 
 
 # ---- topics ---------------------------------------------------------------------
@@ -139,6 +142,8 @@ def file_role(f: Field) -> str | None:
     if re.search(r"cover", l):
         return "cover_letter"
     if re.search(r"resume|résumé|\bcv\b|curriculum", l) or "resume" in _k(f):
+        return "resume"
+    if re.search(r"resume|résumé|\bcv\b", (f.section or "").lower()):   # Workday: "Autofill with Resume"
         return "resume"
     return "other"
 
