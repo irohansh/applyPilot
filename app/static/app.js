@@ -557,6 +557,7 @@ $("#resume-file").addEventListener("change", async (e) => {
 
 let lastPauseId = -1;
 let lastPhase = "";
+let lastRunInfo = "";
 
 function attentionItem(it) {
   const li = el("li", { className: "attn" });
@@ -648,8 +649,10 @@ async function pollRun() {
     $("#run-pause-reason").textContent = r.pause_reason;
     $("#run-attention").replaceChildren(...r.attention.map(attentionItem));
   }
-  if (r.phase === "applied" && lastPhase && lastPhase !== "applied") loadApps();
+  const info = `${r.application_id}|${r.company}|${r.role}`;
+  if ((r.phase === "applied" && lastPhase && lastPhase !== "applied") || (lastRunInfo && info !== lastRunInfo)) loadApps();
   lastPhase = r.phase;
+  lastRunInfo = info;
 
   $("#run-events").replaceChildren(...r.events.slice().reverse().map((ev) =>
     el("li", { className: ev.level, textContent: `${ev.ts.slice(11, 19)}  ${ev.message}` })));
